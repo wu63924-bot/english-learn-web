@@ -59,7 +59,7 @@ export function courseMessages(request: GenerateCourseRequest): ChatMessage[] {
     '- passage 120-180 词，配中文译文；readingQuestions 恰好 5 道选择题（不要翻译题）；',
     '- passageGlossary 列出短文中所有超出本课 words、也不属于最基础 1000 词的单词或短语，8-15 个，优先名词、动词、形容词、副词；宁可多列，不要漏掉影响理解的词；每个给音标和中文释义；',
     '- knowledgeLabels 3-5 条；',
-    '- reviewQuestions 恰好 10 道，顺序固定：前 3 道改错、接着 2 道英译汉、最后 5 道汉译英；',
+    '- reviewQuestions 恰好 8 道，顺序固定：前 3 道改错、接着 2 道英译汉、最后 3 道汉译英；',
     '- 改错题用 {"kind":"translate","variant":"correct","prompt":"改正这个句子：<错误句>","instruction":"改写为正确的英文句子：考查 <语法点>","reference":"<正确句>","explanation":"<错因>","knowledge":n}；',
     '- 英译汉/汉译英用 {"kind":"translate","prompt":"把这句话译成中文：<英文句>" 或 "把这句话译成英文：<中文句>","instruction":"<要求或注意点>","reference":"<参考译文>","keyPoints":["要点"],"knowledge":n}；',
     '- 每道开放题都必须带 instruction（不超过 80 字）：改错题写清考查点，汉译英写“要求：使用 …”且不提供单词提示，英译汉可提示时态或难点；没有要提示的可以省略该字段，但改错题和汉译英必须写；',

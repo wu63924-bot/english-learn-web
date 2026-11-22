@@ -172,7 +172,7 @@ describe('AI proxy', () => {
       expect(payload.data.words).toHaveLength(5);
       expect(payload.data.grammarQuestions).toHaveLength(5);
       expect(payload.data.readingQuestions.map(question => question.kind)).toEqual(['choice', 'choice', 'choice', 'choice', 'choice']);
-      expect(payload.data.reviewQuestions).toHaveLength(10);
+      expect(payload.data.reviewQuestions).toHaveLength(8);
       expect(payload.usage.inputTokens).toBe(0);
     } finally {
       await app.close();

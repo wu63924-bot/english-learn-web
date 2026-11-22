@@ -311,12 +311,15 @@ export function normalizeCourse(value: unknown, prefix: string): GeneratedCourse
     : undefined;
 
   if (!Array.isArray(raw.reviewQuestions) || !Array.isArray(raw.knowledgeLabels)) badOutput();
-  if (raw.reviewQuestions.length !== 10) badOutput();
+  if (raw.reviewQuestions.length !== 8) badOutput();
   if (raw.knowledgeLabels.length < 1 || raw.knowledgeLabels.length > LIMITS.words) badOutput();
   const reviewQuestions = raw.reviewQuestions.map((question, index) =>
     rawQuestion(question, `${prefix}-vq${index + 1}`, true));
   const corrections = reviewQuestions.filter(question => question.kind === 'translate' && question.variant === 'correct');
   if (corrections.length !== 3) badOutput();
+  const chineseToEnglish = reviewQuestions.filter(question =>
+    question.kind === 'translate' && question.variant !== 'correct' && question.prompt.includes('译成英文'));
+  if (chineseToEnglish.length !== 3) badOutput();
   const knowledgeLabels = raw.knowledgeLabels.map(label => text(label, '知识点', 80, false));
   for (const question of [...grammarQuestions, ...readingQuestions, ...reviewQuestions]) {
     if (question.knowledgeIndex !== undefined && question.knowledgeIndex >= knowledgeLabels.length) badOutput();

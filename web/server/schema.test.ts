@@ -46,8 +46,6 @@ const raw = {
     { kind: 'translate', prompt: '把这句话译成英文：我喜欢阅读。', reference: 'I enjoy reading.', knowledge: 0 },
     { kind: 'translate', prompt: '把这句话译成英文：她想学习。', reference: 'She wants to study.', knowledge: 0 },
     { kind: 'translate', prompt: '把这句话译成英文：他擅长游泳。', reference: 'He is good at swimming.', knowledge: 0 },
-    { kind: 'translate', prompt: '把这句话译成英文：我每天练习。', reference: 'I practise every day.', knowledge: 0 },
-    { kind: 'translate', prompt: '把这句话译成英文：她完成了作业。', reference: 'She finished her homework.', knowledge: 0 }
   ]
 };
 
@@ -113,7 +111,7 @@ describe('course schema', () => {
   it('rejects the wrong number of questions', () => {
     expect(() => normalizeCourse({ ...raw, grammarQuestions: raw.grammarQuestions.slice(0, 4) }, 'test')).toThrow();
     expect(() => normalizeCourse({ ...raw, readingQuestions: raw.readingQuestions.slice(0, 4) }, 'test')).toThrow();
-    expect(() => normalizeCourse({ ...raw, reviewQuestions: raw.reviewQuestions.slice(0, 9) }, 'test')).toThrow();
+    expect(() => normalizeCourse({ ...raw, reviewQuestions: raw.reviewQuestions.slice(0, 7) }, 'test')).toThrow();
   });
 
   it('rejects review sets without exactly three correction tasks', () => {
@@ -124,5 +122,12 @@ describe('course schema', () => {
       return rest;
     });
     expect(() => normalizeCourse({ ...raw, reviewQuestions: withoutCorrection }, 'test')).toThrow();
+  });
+
+  it('rejects review sets without exactly three Chinese to English tasks', () => {
+    const replaced = raw.reviewQuestions.map((question, index) => index === 7
+      ? { ...question, prompt: '把这句话译成中文：I enjoy reading.' }
+      : question);
+    expect(() => normalizeCourse({ ...raw, reviewQuestions: replaced }, 'test')).toThrow();
   });
 });

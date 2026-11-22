@@ -269,8 +269,6 @@ function buildRawCourse(request: GenerateCourseRequest): RawCourse {
       { kind: 'translate', prompt: '把这句话译成英文：我想学习英语。', instruction: '要求：使用 want to do', reference: 'I want to study English.', keyPoints: ['want to do'], knowledge: 0 },
       { kind: 'translate', prompt: '把这句话译成英文：她喜欢读英语书。', instruction: '要求：使用 enjoy doing，注意第三人称单数', reference: 'She enjoys reading English books.', keyPoints: ['enjoy doing', '第三人称单数'], knowledge: 0 },
       { kind: 'translate', prompt: '把这句话译成英文：我擅长打篮球。', instruction: '要求：使用 be good at doing', reference: 'I am good at playing basketball.', keyPoints: ['be good at doing'], knowledge: 1 },
-      { kind: 'translate', prompt: '把这句话译成英文：他经常在课前复习笔记。', instruction: '要求：频率副词放在实义动词之前', reference: 'He often reviews his notes before class.', keyPoints: ['频率副词位置', '第三人称单数'], knowledge: 1 },
-      { kind: 'translate', prompt: '把这句话译成英文：如果明天下雨，我就待在家里学习。', instruction: '要求：同时使用主将从现（if 从句用一般现在时）', reference: 'If it rains tomorrow, I will stay at home and study.', keyPoints: ['主将从现', 'stay at home'], knowledge: 2 }
     ]
   };
 }
