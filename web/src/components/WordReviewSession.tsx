@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { NewWordCandidate } from '../repositories/wordReviewRepository';
-import { saveWordRating } from '../repositories/wordReviewRepository';
+import { removeWordReview, restoreWordReview, retireWord, saveWordRating } from '../repositories/wordReviewRepository';
 import { getWordSession, saveWordSession } from '../repositories/settingsRepository';
-import type { WordReview, WordReviewStatus, WordSession } from '../types/domain';
+import type { SessionUndo, WordReview, WordReviewStatus, WordSession } from '../types/domain';
 import type { PhraseItem } from '../types/domain';
-import { rateSessionWord, resumeWordSession, sessionProgress } from '../services/wordSession';
+import { pushUndo, rateSessionWord, resumeWordSession, sessionProgress, undoSessionWord } from '../services/wordSession';
 import { todayKey } from '../utils/date';
 import { useWordSpeech } from '../hooks/useWordSpeech';
 import { examplePhrasesFor } from '../utils/phrases';
@@ -79,6 +79,8 @@ interface Props {
 export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit }: Props) {
   const items = useMemo(() => [...due.map(fromReview), ...fresh.map(fromCandidate)], [due, fresh]);
   const byKey = useMemo(() => new Map(items.map(item => [item.key, item])), [items]);
+  // 回退时需要点击前的记录快照，到期词本来就有记录。
+  const dueByKey = useMemo(() => new Map(due.map(item => [item.id, item])), [due]);
   const scope = `review:${todayKey()}`;
   const keys = useMemo(() => items.map(item => item.key), [items]);
   const keySignature = keys.join('|');
@@ -87,6 +89,7 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
   const [revealed, setRevealed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [hint, setHint] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -114,18 +117,31 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
     setRevealed(false);
   }, [current?.key]);
 
-  async function rate(status: WordReviewStatus) {
+  async function rate(status: WordReviewStatus | 'retired') {
     if (!session || !current || busy) return;
     setBusy(true);
     setError('');
+    setHint('');
     try {
-      const result = rateSessionWord(session, current.key, status);
-      setSession(result.session);
-      setRevealed(false);
-      await saveWordSession(result.session);
-      await saveWordRating({
-        term: current.term,
+      const previous = dueByKey.get(current.key);
+      const undo: SessionUndo = {
+        wordId: current.key,
         status,
+        queue: [...session.queue],
+        entry: session.entries[current.key] ? { ...session.entries[current.key] } : undefined,
+        mastered: session.mastered,
+        review: previous ? { ...previous } : null,
+        at: Date.now()
+      };
+      const rated = status === 'retired'
+        ? { ...session, queue: session.queue.filter(key => key !== current.key), mastered: session.mastered + 1 }
+        : rateSessionWord(session, current.key, status).session;
+      const nextSession = pushUndo(rated, undo);
+      setSession(nextSession);
+      setRevealed(false);
+      await saveWordSession(nextSession);
+      const snapshot = {
+        term: current.term,
         courseId: current.courseId,
         moduleId: current.moduleId,
         wordId: current.wordId,
@@ -133,9 +149,37 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
         meanings: current.meanings,
         example: current.example,
         exampleTranslation: current.exampleTranslation
-      });
+      };
+      if (status === 'retired') {
+        await retireWord(snapshot);
+        setHint(`已把 ${current.term} 放进已认识词库`);
+      } else {
+        await saveWordRating({ ...snapshot, status });
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function undoLast() {
+    if (!session || busy) return;
+    if (!(session.undo ?? []).length) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { session: restored, undo } = undoSessionWord(session);
+      if (!undo) return;
+      setSession(restored);
+      setRevealed(false);
+      await saveWordSession(restored);
+      const term = byKey.get(undo.wordId)?.term ?? '';
+      if (undo.review) await restoreWordReview(undo.review);
+      else if (term) await removeWordReview(term);
+      setHint(term ? `已回退到 ${term}` : '已回退上一步');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '回退失败，请重试');
     } finally {
       setBusy(false);
     }
@@ -151,9 +195,20 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
       <section className="word-session card">
         <p className="word-session-done">这一轮过完了。</p>
         <div className="today-stats">
-          <div><b>{progress.mastered}</b><span>已掌握</span></div>
+          <div><b>{Math.min(progress.mastered, progress.total)}</b><span>已掌握</span></div>
           <div><b>{progress.total}</b><span>本轮</span></div>
           <div><b>{session.queue.length}</b><span>还剩</span></div>
+        </div>
+        <div className="word-undo-row">
+          <button
+            type="button"
+            className="ghost-button dock-back"
+            onClick={() => { void undoLast(); }}
+            disabled={busy || !(session.undo ?? []).length}
+          >
+            ↶ 回退
+          </button>
+          {hint && <span className="word-undo-hint">{hint}</span>}
         </div>
         <button type="button" className="primary-button" onClick={() => onFinish()}>
           返回复习
@@ -210,7 +265,18 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
             </button>
           )}
         </div>
-        <h2 className="word-term">{current.term}</h2>
+        <div className="word-term-row">
+          <h2 className="word-term">{current.term}</h2>
+          <button
+            type="button"
+            className="word-retire-button"
+            onClick={event => { event.stopPropagation(); void rate('retired'); }}
+            disabled={busy}
+            aria-label="标记为已认识，之后不再出现"
+          >
+            已认识
+          </button>
+        </div>
         <div className="word-sound">
           {current.phonetic && <span className="word-phonetic">{current.phonetic}</span>}
           {speech.supported && (
@@ -290,6 +356,18 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
           >
             认识
           </button>
+        </div>
+
+        <div className="word-undo-row">
+          <button
+            type="button"
+            className="ghost-button dock-back"
+            onClick={() => { void undoLast(); }}
+            disabled={busy || !(session.undo ?? []).length}
+          >
+            ↶ 回退
+          </button>
+          {hint && <span className="word-undo-hint">{hint}</span>}
         </div>
       </div>
     </section>
