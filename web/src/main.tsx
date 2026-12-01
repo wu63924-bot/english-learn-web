@@ -14,6 +14,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { CoursePage } from './pages/CoursePage';
 import { DrillPage } from './pages/DrillPage';
 import { ModulePage } from './pages/ModulePage';
+import { KnownWordsPage } from './pages/KnownWordsPage';
 import './styles.css';
 
 function App() {
@@ -53,6 +54,7 @@ function App() {
           <Route path="/review" element={<ReviewPage />} />
           <Route path="/records" element={<RecordsPage />} />
           <Route path="/drill" element={<DrillPage />} />
+          <Route path="/known-words" element={<KnownWordsPage />} />
           <Route path="/course/:courseId" element={<CoursePage />} />
           <Route path="/course/:courseId/module/:kind" element={<ModulePage />} />
           <Route path="/settings" element={<SettingsPage />} />

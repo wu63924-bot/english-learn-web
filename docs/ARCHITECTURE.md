@@ -49,7 +49,7 @@ historyDays    id, dayNumber, topic, source, evidence(studied|listed_only), answ
 studyDays      dateKey(主键), seconds, coursesCompleted, firstActiveAt
 aiUsage        id, dateKey, kind, model, tokensIn, tokensOut, status, costEstimate
 pendingAi      id, courseId, moduleId, questionId, answer, status(pending|failed), createdAt
-wordReviews    id, courseId, moduleId, wordId, term, status(known|fuzzy|unknown), updatedAt
+wordReviews    id, courseId, moduleId, wordId, term, status(known|fuzzy|unknown), retiredAt?, updatedAt
 settings       id='app', aiBudget, appVersion, historyImportedAt, aiAccessToken, knowledgeUnifiedAt
 ```
 

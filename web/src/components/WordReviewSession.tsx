@@ -288,7 +288,7 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
             onClick={() => { void rate('known'); }}
             disabled={busy}
           >
-            我认识
+            认识
           </button>
         </div>
       </div>

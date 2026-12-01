@@ -18,6 +18,22 @@ export interface SessionEntry {
   passed?: boolean;
 }
 
+/** 一次评级前的现场快照，供「回退」还原会话与存储。 */
+export interface SessionUndo {
+  /** 课程里的 wordId */
+  wordId: string;
+  status: WordReviewStatus | 'retired';
+  /** 点击前的队列 */
+  queue: string[];
+  /** 点击前的会话条目；原来没有就省略 */
+  entry?: SessionEntry;
+  /** 点击前的毕业数 */
+  mastered: number;
+  /** 点击前的单词记录，null 表示当时还没有记录 */
+  review: WordReview | null;
+  at: Timestamp;
+}
+
 /** 一次单词会话的队列，存进设置以便刷新后继续。 */
 export interface WordSession {
   scope: string;
@@ -27,6 +43,8 @@ export interface WordSession {
   mastered: number;
   total: number;
   startedAt: number;
+  /** 回退栈，最多 20 条，随会话一起存进设置 */
+  undo?: SessionUndo[];
 }
 
 export interface PlanUnit {
@@ -251,6 +269,8 @@ export interface WordReview {
   courseId?: string;
   moduleId?: string;
   wordId?: string;
+  /** 标记「已认识」的时间；有值表示永久移出单词模块，只留在已认识词库 */
+  retiredAt?: Timestamp;
   updatedAt: Timestamp;
 }
 

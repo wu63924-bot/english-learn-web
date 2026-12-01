@@ -4,10 +4,17 @@ import { db } from '../db/db';
 import { initializeDatabase } from '../db/seed';
 import {
   countNewWordsToday,
+  countRetiredWords,
   countWordReviews,
   listDueWordReviews,
   listNewWordCandidates,
+  listRetiredWords,
+  removeWordReview,
+  restoreWordReview,
+  retireWord,
+  retiredWordIdsForModule,
   saveWordRating,
+  unretireWord,
   wordStatusesForModule
 } from './wordReviewRepository';
 
@@ -77,5 +84,45 @@ describe('word review repository', () => {
 
     const statuses = await wordStatusesForModule(words);
     expect(statuses).toEqual({ 'sample-1-w1': 'fuzzy' });
+  });
+
+  it('moves a retired word into the known library and hides it from due lists', async () => {
+    const retired = await retireWord({ term: 'decide', now });
+    expect(retired.status).toBe('known');
+    expect(retired.retiredAt).toBe(now.getTime());
+
+    expect(await listDueWordReviews(new Date(2026, 11, 20))).toEqual([]);
+    expect((await listRetiredWords()).map(item => item.term)).toEqual(['decide']);
+    expect(await countRetiredWords()).toBe(1);
+    expect(await countWordReviews()).toMatchObject({ due: 0, known: 1 });
+
+    const retiredIds = await retiredWordIdsForModule([
+      { id: 'sample-1-w1', term: 'decide' },
+      { id: 'sample-1-w2', term: 'hope' }
+    ]);
+    expect([...retiredIds]).toEqual(['sample-1-w1']);
+  });
+
+  it('brings a retired word back into the queue when removed from the library', async () => {
+    await retireWord({ term: 'decide', now });
+    await unretireWord('decide', now);
+
+    expect(await listRetiredWords()).toEqual([]);
+    const due = await listDueWordReviews(new Date(2026, 11, 20));
+    expect(due.map(item => item.term)).toEqual(['decide']);
+  });
+
+  it('restores and removes word records for the undo button', async () => {
+    const before = await saveWordRating({ term: 'hope', status: 'unknown', now });
+    await retireWord({ term: 'hope', now });
+    expect((await db.wordReviews.get(before.id))?.retiredAt).toBe(now.getTime());
+
+    await restoreWordReview(before);
+    const restored = await db.wordReviews.get(before.id);
+    expect(restored?.status).toBe('unknown');
+    expect(restored?.retiredAt).toBeUndefined();
+
+    await removeWordReview('hope');
+    expect(await db.wordReviews.get(before.id)).toBeUndefined();
   });
 });

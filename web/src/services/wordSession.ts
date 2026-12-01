@@ -1,5 +1,4 @@
-import type { WordReviewStatus } from '../types/domain';
-import type { SessionEntry, WordSession } from '../types/domain';
+import type { SessionEntry, SessionUndo, WordReviewStatus, WordSession } from '../types/domain';
 import { todayKey } from '../utils/date';
 
 /**
@@ -11,6 +10,8 @@ import { todayKey } from '../utils/date';
 
 export const GRADUATE_STREAK = 2;
 export const PASS_WRONG_COUNT = 3;
+/** 回退栈上限，避免会话无限增长 */
+export const UNDO_LIMIT = 20;
 
 const UNKNOWN_GAP = 3;
 const FUZZY_GAP = 6;
@@ -23,6 +24,7 @@ export function startWordSession(scope: string, ids: string[], now: Date = new D
     queue: [...ids],
     entries: Object.fromEntries(ids.map(id => [id, { correctStreak: 0, wrongCount: 0, fuzzyUsed: false }])),
     mastered: 0,
+    undo: [],
     total: ids.length,
     startedAt: now.getTime()
   };
@@ -43,7 +45,8 @@ export function resumeWordSession(
     const entry = saved.entries[id];
     if (!entry || entry.correctStreak < GRADUATE_STREAK) queue.push(id);
   }
-  return { ...saved, queue, total: ids.length };
+  // 分母取本轮开始时的词数：中途点「已认识」把词移出队列，分母也不缩回。
+  return { ...saved, queue, total: Math.max(ids.length, saved.total ?? 0), undo: (saved.undo ?? []).slice(-UNDO_LIMIT) };
 }
 
 function insertAt(queue: string[], id: string, gap: number): string[] {
@@ -110,4 +113,38 @@ function finish(session: WordSession, graduated = false, passed = false): RateRe
 export function sessionProgress(session: WordSession): { mastered: number; total: number; remaining: number } {
   const remaining = session.queue.length;
   return { mastered: session.mastered, total: session.total, remaining };
+}
+
+export interface UndoResult {
+  session: WordSession;
+  /** 被撤销的那一步；栈空时为 undefined */
+  undo?: SessionUndo;
+}
+
+/** 压入一条回退记录，超出上限就丢最旧的。 */
+export function pushUndo(session: WordSession, undo: SessionUndo): WordSession {
+  return { ...session, undo: [...(session.undo ?? []), undo].slice(-UNDO_LIMIT) };
+}
+
+/**
+ * 撤销最近一次评级：还原队列、条目与毕业数。
+ * 数据库里的单词记录由调用方按 `undo.review` 还原（put 或 delete）。
+ */
+export function undoSessionWord(session: WordSession): UndoResult {
+  const stack = session.undo ?? [];
+  const last = stack[stack.length - 1];
+  if (!last) return { session };
+  const entries = { ...session.entries };
+  if (last.entry) entries[last.wordId] = last.entry;
+  else delete entries[last.wordId];
+  return {
+    undo: last,
+    session: {
+      ...session,
+      queue: [...last.queue],
+      entries,
+      mastered: last.mastered,
+      undo: stack.slice(0, -1)
+    }
+  };
 }

@@ -19,6 +19,8 @@ export interface WordRatingInput {
   exampleTranslation?: string;
   examplePhrases?: PhraseItem[];
   now?: Date;
+  /** 标记「已认识」：同时写入 retiredAt，之后不再进单词模块 */
+  retire?: boolean;
 }
 
 function mergeMeanings(current: string[] | undefined, next: string[] | undefined): string[] | undefined {
@@ -57,7 +59,8 @@ export async function saveWordRating(input: WordRatingInput): Promise<WordReview
     wordId: input.wordId ?? base.wordId,
     firstSeenAt: existing ? base.firstSeenAt : now.getTime()
   };
-  const next = applyWordRating({ review: merged, status: input.status, now });
+  const applied = applyWordRating({ review: merged, status: input.status, now });
+  const next: WordReview = input.retire ? { ...applied, retiredAt: now.getTime() } : applied;
   await db.wordReviews.put(next);
   return next;
 }
@@ -92,9 +95,12 @@ export async function wordReviewsForModule(
   return result;
 }
 
-/** 到期单词：不认识的排前面，其余按到期时间。 */export async function listDueWordReviews(now: Date = new Date()): Promise<WordReview[]> {
+/** 到期单词：不认识的排前面，其余按到期时间；已认识的词不再出现。 */
+export async function listDueWordReviews(now: Date = new Date()): Promise<WordReview[]> {
   const items = await db.wordReviews.where('dueAt').belowOrEqual(now.getTime()).toArray();
-  return items.sort((a, b) => RANK[a.status] - RANK[b.status] || a.dueAt - b.dueAt);
+  return items
+    .filter(item => item.retiredAt === undefined)
+    .sort((a, b) => RANK[a.status] - RANK[b.status] || a.dueAt - b.dueAt);
 }
 
 export interface NewWordCandidate {
@@ -158,9 +164,62 @@ export async function countWordReviews(): Promise<{ due: number; learning: numbe
   let learning = 0;
   let known = 0;
   for (const item of items) {
+    if (item.retiredAt !== undefined) {
+      known += 1;
+      continue;
+    }
     if (item.dueAt <= now) due += 1;
     if (item.status === 'known') known += 1;
     else learning += 1;
   }
   return { due, learning, known };
+}
+
+/** 标记「已认识」：status 记为 known，并写入 retiredAt，之后不再进单词模块。 */
+export async function retireWord(input: Omit<WordRatingInput, 'status' | 'retire'>): Promise<WordReview> {
+  return saveWordRating({ ...input, status: 'known', retire: true });
+}
+
+/** 移出已认识词库：清掉 retiredAt，这个词会重新进单词模块与到期队列。 */
+export async function unretireWord(term: string, now: Date = new Date()): Promise<void> {
+  const existing = await db.wordReviews.get(wordReviewId(term));
+  if (!existing || existing.retiredAt === undefined) return;
+  const { retiredAt, ...rest } = existing;
+  void retiredAt;
+  await db.wordReviews.put({ ...rest, updatedAt: now.getTime() });
+}
+
+/** 已认识词库：按标记时间倒序。 */
+export async function listRetiredWords(): Promise<WordReview[]> {
+  const items = await db.wordReviews.where('status').equals('known').toArray();
+  return items
+    .filter(item => item.retiredAt !== undefined)
+    .sort((left, right) => (right.retiredAt ?? 0) - (left.retiredAt ?? 0));
+}
+
+export async function countRetiredWords(): Promise<number> {
+  const items = await db.wordReviews.where('status').equals('known').toArray();
+  return items.filter(item => item.retiredAt !== undefined).length;
+}
+
+/** 模块里已被标为「已认识」的 wordId，用于把它们排除出单词队列。 */
+export async function retiredWordIdsForModule(
+  words: Pick<WordItem, 'id' | 'term'>[]
+): Promise<Set<string>> {
+  const records = await db.wordReviews.bulkGet(words.map(word => wordReviewId(word.term)));
+  const retired = new Set<string>();
+  records.forEach((record, index) => {
+    if (record?.retiredAt !== undefined) retired.add(words[index].id);
+  });
+  return retired;
+}
+
+/** 回退用：把单词记录恢复成点击前的快照。 */
+export async function restoreWordReview(review: WordReview): Promise<void> {
+  await db.wordReviews.put(review);
+}
+
+/** 回退用：点击前本来没有记录，就把记录删掉。 */
+export async function removeWordReview(term: string): Promise<void> {
+  await db.wordReviews.delete(wordReviewId(term));
 }

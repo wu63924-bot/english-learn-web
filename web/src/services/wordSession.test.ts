@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   GRADUATE_STREAK,
   PASS_WRONG_COUNT,
+  UNDO_LIMIT,
+  pushUndo,
   rateSessionWord,
   resumeWordSession,
   sessionProgress,
-  startWordSession
+  startWordSession,
+  undoSessionWord
 } from './wordSession';
 
 const now = new Date(2026, 10, 16, 9, 0, 0);
@@ -100,5 +103,67 @@ describe('word session queue', () => {
 
   it('keeps the graduate threshold at two correct answers', () => {
     expect(GRADUATE_STREAK).toBe(2);
+  });
+
+  it('undoes the last rating and restores the queue', () => {
+    const base = startWordSession('module', ids, now);
+    const rated = rateSessionWord(base, 'w1', 'known').session;
+    const withUndo = pushUndo(rated, {
+      wordId: 'w1',
+      status: 'known',
+      queue: [...base.queue],
+      entry: { ...base.entries.w1 },
+      mastered: base.mastered,
+      review: null,
+      at: now.getTime()
+    });
+    expect(withUndo.queue[0]).toBe('w2');
+
+    const restored = undoSessionWord(withUndo);
+    expect(restored.undo?.wordId).toBe('w1');
+    expect(restored.session.queue).toEqual(base.queue);
+    expect(restored.session.entries.w1).toEqual(base.entries.w1);
+    expect(restored.session.mastered).toBe(0);
+    expect(restored.session.undo).toEqual([]);
+  });
+
+  it('restores the graduation count and keeps an empty stack intact', () => {
+    let session = startWordSession('module', ids, now);
+    session = rateSessionWord(session, 'w1', 'known').session;
+    const beforeGraduation = { ...session, mastered: session.mastered, queue: [...session.queue] };
+    const graduated = rateSessionWord(session, 'w1', 'known').session;
+    expect(graduated.mastered).toBe(1);
+    const withUndo = pushUndo(graduated, {
+      wordId: 'w1',
+      status: 'known',
+      queue: beforeGraduation.queue,
+      entry: { ...beforeGraduation.entries.w1 },
+      mastered: beforeGraduation.mastered,
+      review: null,
+      at: now.getTime()
+    });
+    expect(undoSessionWord(withUndo).session.mastered).toBe(0);
+
+    const empty = startWordSession('module', ids, now);
+    expect(undoSessionWord(empty)).toEqual({ session: empty });
+  });
+
+  it('caps the undo stack and keeps it across resume', () => {
+    let session = startWordSession('module', ids, now);
+    for (let step = 0; step < UNDO_LIMIT + 5; step += 1) {
+      session = pushUndo(session, {
+        wordId: 'w1',
+        status: 'known',
+        queue: [...session.queue],
+        entry: { ...session.entries.w1 },
+        mastered: 0,
+        review: null,
+        at: now.getTime() + step
+      });
+    }
+    expect(session.undo).toHaveLength(UNDO_LIMIT);
+    const resumed = resumeWordSession(session, 'module', ids, new Date(2026, 10, 16, 20, 0, 0));
+    expect(resumed.undo).toHaveLength(UNDO_LIMIT);
+    expect(resumed.undo?.[UNDO_LIMIT - 1].at).toBe(now.getTime() + UNDO_LIMIT + 4);
   });
 });

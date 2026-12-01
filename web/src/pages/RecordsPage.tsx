@@ -5,6 +5,7 @@ import { listCourseRecords, deleteCourseRecord } from '../repositories/recordRep
 import type { CourseRecord } from '../repositories/recordRepository';
 import { listMistakes, drillSummary } from '../repositories/mistakeRepository';
 import type { MistakeView } from '../repositories/mistakeRepository';
+import { countRetiredWords } from '../repositories/wordReviewRepository';
 import { moduleLabels } from '../utils/course';
 
 export function RecordsPage() {
@@ -14,15 +15,17 @@ export function RecordsPage() {
   const [mistakes, setMistakes] = useState<MistakeView[]>([]);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [drill, setDrill] = useState<{ total: number; done: number } | null>(null);
+  const [knownCount, setKnownCount] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([listCourseRecords(), listMistakes(), drillSummary()])
-      .then(([courseRecords, mistakeViews, summary]) => {
+    void Promise.all([listCourseRecords(), listMistakes(), drillSummary(), countRetiredWords()])
+      .then(([courseRecords, mistakeViews, summary, retired]) => {
         if (!active) return;
         setRecords(courseRecords);
         setMistakes(mistakeViews);
         setDrill(summary);
+        setKnownCount(retired);
       })
       .catch(reason => {
         if (active) setError(reason instanceof Error ? reason.message : '读取记录失败');
@@ -72,6 +75,14 @@ export function RecordsPage() {
           </span>
         </Link>
       )}
+
+      <Link className="drill-entry" to="/known-words">
+        <span className="drill-entry-main">
+          <span className="drill-entry-title">已认识词库</span>
+          <span className="drill-entry-meta">标记过的不再进单词模块，可随时移出</span>
+        </span>
+        <span className="drill-entry-count">{knownCount}</span>
+      </Link>
 
       <details className="record-fold card">
         <summary>

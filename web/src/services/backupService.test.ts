@@ -110,4 +110,15 @@ describe('backup service', () => {
     expect(() => parseBackup('{"app":"EnglishLearn","version":1,"data":{"courses":[]}}')).toThrow();
     expect(await db.courses.count()).toBe(before);
   });
+
+  it('keeps the retired flag of known words in a backup round trip', async () => {
+    const now = Date.now();
+    await db.wordReviews.put({
+      id: 'w:decide', term: 'decide', status: 'known', intervalDays: 1, dueAt: now,
+      streak: 1, lapses: 0, firstSeenAt: now, lastReviewedAt: now, retiredAt: now, updatedAt: now
+    });
+    const parsed = parseBackup(await freshBackupText());
+    expect(parsed.data.wordReviews).toHaveLength(1);
+    expect(parsed.data.wordReviews[0].retiredAt).toBe(now);
+  });
 });

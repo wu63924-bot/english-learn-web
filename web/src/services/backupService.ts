@@ -262,6 +262,7 @@ function isWordReview(value: unknown): value is BackupData['wordReviews'][number
     && (value.lapses === undefined || isNumber(value.lapses))
     && (value.firstSeenAt === undefined || isNumber(value.firstSeenAt))
     && (value.lastReviewedAt === undefined || isNumber(value.lastReviewedAt))
+    && (value.retiredAt === undefined || isNumber(value.retiredAt))
     && (value.meanings === undefined || isStringArray(value.meanings));
 }
 
