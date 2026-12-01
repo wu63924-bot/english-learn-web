@@ -200,3 +200,19 @@ IndexedDB 按 origin 隔离。从 `localhost:5173` 换到 Pages 域名、或换 
 | 线上仍请求 `127.0.0.1:8788` | 构建时没有读到 `web/.env.github` | 检查该文件并重新部署 |
 | 手机上无法安装 | 使用了 HTTP 或 IP 地址 | 必须使用 HTTPS 域名 |
 | 数据不见了 | origin 变了 | 从旧地址导出备份再导入 |
+| `git push` 连不上 `github.com:443` | 本机 DNS 被污染 | 用 `npm run push`（见第七节） |
+
+## 七、本机 DNS 被污染时的推送
+
+`github.com` 可能被解析到不可达 IP，表现为 `git push` 报 `Failed to connect to github.com:443` 或 `Proxy CONNECT aborted`。此时用仓库自带脚本推送，不改 hosts、不需要管理员：
+
+```powershell
+cd web
+npm run push                # 推 origin/main
+npm run push -- -DryRun     # 只验证链路，不推送
+npm run push -- -TargetIp 140.82.121.4   # 手动指定可达 IP
+```
+
+脚本 `web/scripts/push-via-relay.ps1` 会：从 DNS over HTTPS（阿里云 / Cloudflare）取候选 IP 并补一份内置候选 → TCP 探测 443 选第一个可达 → 在 `127.0.0.1` 随机端口起 CONNECT 中继 → 用 `git -c http.proxy=...` 推送 → 结束后关闭中继。
+
+注意：可用的 GitHub IP 会变；脚本每次自动挑选，失败时换 `-TargetIp` 重试。

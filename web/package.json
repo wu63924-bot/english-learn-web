@@ -11,6 +11,7 @@
     "build:api": "tsc --project tsconfig.server.build.json && node scripts/package-api.mjs",
     "start:api": "node --env-file-if-exists=.env api-dist/server/index.js",
     "preview": "vite preview --host 0.0.0.0",
+    "push": "pwsh -NoProfile -File scripts/push-via-relay.ps1",
     "typecheck": "tsc --noEmit",
     "typecheck:api": "tsc --project tsconfig.server.json",
     "test": "vitest run"
