@@ -2612,13 +2612,37 @@ body.sketching * {
   }
 }
 
-/* 单词模块：已认识按钮与回退行 */
-.word-action-bar-large .word-rate.retired.small {
-  width: 64px;
-  color: #2f8f5b;
-  border-color: rgba(47, 143, 91, 0.45);
+/* 单词模块：词形右侧的「已认识」小胶囊与回退行 */
+.word-term-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.word-retire-button {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid rgba(47, 143, 91, 0.4);
+  border-radius: 99px;
   background: #fff;
+  color: #2f8f5b;
+  font-size: 0.72rem;
   font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 140ms ease, background 160ms ease;
+}
+
+.word-retire-button:active {
+  transform: scale(0.96);
+}
+
+.word-retire-button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .word-undo-row {

@@ -278,7 +278,18 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
             </button>
           )}
         </div>
-        <h2 className="word-term">{word.term}</h2>
+        <div className="word-term-row">
+          <h2 className="word-term">{word.term}</h2>
+          <button
+            type="button"
+            className="word-retire-button"
+            onClick={event => { event.stopPropagation(); void applyRating('retired'); }}
+            disabled={saving}
+            aria-label="标记为已认识，之后不再出现"
+          >
+            已认识
+          </button>
+        </div>
         <div className="word-sound">
           {word.phonetic && <span className="word-phonetic">{word.phonetic}</span>}
           {speech.supported && (
@@ -358,15 +369,6 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
             disabled={saving}
           >
             认识
-          </button>
-          <button
-            type="button"
-            className="word-rate retired small"
-            onClick={() => { void applyRating('retired'); }}
-            disabled={saving}
-            aria-label="标记为已认识，之后不再出现"
-          >
-            已认识
           </button>
         </div>
         <div className="word-undo-row">
