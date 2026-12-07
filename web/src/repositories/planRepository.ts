@@ -1,6 +1,7 @@
 import { db } from '../db/db';
 import type { LearningPlan, LevelKey, PlanUnit } from '../types/domain';
 import type { PlanUnitResult } from '../services/aiClient';
+import { updateSettings } from './settingsRepository';
 
 export const LEVEL_LABELS: Record<LevelKey, string> = {
   junior: '初中',
@@ -22,9 +23,11 @@ export async function getLearningPlan(): Promise<LearningPlan | undefined> {
 }
 
 async function savePlan(plan: LearningPlan): Promise<void> {
-  const settings = await db.settings.get('app');
-  if (!settings) return;
-  await db.settings.put({ ...settings, learningPlan: { ...plan, updatedAt: Date.now() }, updatedAt: Date.now() });
+  // 学习计划是设置行的嵌套字段：事务内读最新行再写，避免覆盖并发写入的其它字段。
+  await updateSettings(settings => ({
+    ...settings,
+    learningPlan: { ...plan, updatedAt: Date.now() }
+  }));
 }
 
 export async function createPlan(input: {

@@ -1,6 +1,7 @@
 import { db } from '../db/db';
 import type { ChoiceQuestion, FillQuestion, Mistake, ModuleKind, Question } from '../types/domain';
 import { todayKey } from '../utils/date';
+import { updateSettings } from './settingsRepository';
 
 export const DRILL_LIMIT = 10;
 export const DRILL_MASTER_STREAK = 2;
@@ -72,8 +73,13 @@ export async function getOrCreateDrillPlan(): Promise<DrillPlan> {
     mistakeIds: candidates.slice(0, DRILL_LIMIT).map(item => item.id),
     answeredIds: []
   };
-  if (settings) await db.settings.put({ ...settings, drillPlan: plan, updatedAt: Date.now() });
-  return plan;
+  // 计划在事务外算好（需要读错题与课程模块），写入走设置唯一入口，并在事务内确认没有被并发建好。
+  const written = await updateSettings(current => {
+    const latest = current.drillPlan;
+    if (latest && latest.dateKey === today) return undefined;
+    return { ...current, drillPlan: plan };
+  });
+  return written?.drillPlan ?? plan;
 }
 
 export async function listDrillItems(): Promise<DrillItem[]> {
