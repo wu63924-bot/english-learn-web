@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { NewWordCandidate } from '../repositories/wordReviewRepository';
-import { removeWordReview, restoreWordReview, retireWord, saveWordRating } from '../repositories/wordReviewRepository';
-import { getWordSession, saveWordSession } from '../repositories/settingsRepository';
-import type { SessionUndo, WordReview, WordReviewStatus, WordSession } from '../types/domain';
-import type { PhraseItem } from '../types/domain';
-import { pushUndo, rateSessionWord, resumeWordSession, sessionProgress, undoSessionWord } from '../services/wordSession';
+import { rateWordStep, recoverSessionWords, undoWordStep } from '../repositories/wordReviewRepository';
+import { getWordSession } from '../repositories/settingsRepository';
+import type { PhraseItem, WordReview, WordReviewStatus, WordSession } from '../types/domain';
+import { resumeWordSession, sessionProgress } from '../services/wordSession';
 import { todayKey } from '../utils/date';
 import { useWordSpeech } from '../hooks/useWordSpeech';
 import { examplePhrasesFor } from '../utils/phrases';
@@ -77,12 +76,16 @@ interface Props {
 }
 
 export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit }: Props) {
-  const items = useMemo(() => [...due.map(fromReview), ...fresh.map(fromCandidate)], [due, fresh]);
+  const baseItems = useMemo(() => [...due.map(fromReview), ...fresh.map(fromCandidate)], [due, fresh]);
+  // 刷新或退出重进后，用队列 key 从数据库补回尚未毕业的词。
+  const [recovered, setRecovered] = useState<QueueItem[]>([]);
+  const items = useMemo(() => {
+    const seen = new Set(baseItems.map(item => item.key));
+    return [...baseItems, ...recovered.filter(item => !seen.has(item.key))];
+  }, [baseItems, recovered]);
   const byKey = useMemo(() => new Map(items.map(item => [item.key, item])), [items]);
-  // 回退时需要点击前的记录快照，到期词本来就有记录。
-  const dueByKey = useMemo(() => new Map(due.map(item => [item.id, item])), [due]);
   const scope = `review:${todayKey()}`;
-  const keys = useMemo(() => items.map(item => item.key), [items]);
+  const keys = useMemo(() => baseItems.map(item => item.key), [baseItems]);
   const keySignature = keys.join('|');
 
   const [session, setSession] = useState<WordSession | null>(null);
@@ -93,12 +96,20 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
 
   useEffect(() => {
     let active = true;
-    void getWordSession(scope).then(saved => {
+    void (async () => {
+      const baseKeys = keySignature ? keySignature.split('|') : [];
+      const saved = await getWordSession(scope);
+      const known = new Set(baseKeys);
+      const missing = (saved?.queue ?? []).filter(key => !known.has(key));
+      // 队列里尚未毕业、但已经不在当天 due / fresh 列表中的词，按记录补回来。
+      const recoveredItems = (await recoverSessionWords(missing)).map(({ key, review }) => ({
+        ...fromReview(review),
+        key
+      }));
       if (!active) return;
-      let next = resumeWordSession(saved, scope, keySignature ? keySignature.split('|') : []);
-      if (!next.queue.length) next = resumeWordSession(undefined, scope, keySignature ? keySignature.split('|') : []);
-      setSession(next);
-    });
+      if (recoveredItems.length) setRecovered(recoveredItems);
+      setSession(resumeWordSession(saved, scope, [...baseKeys, ...recoveredItems.map(item => item.key)]));
+    })();
     return () => {
       active = false;
     };
@@ -123,39 +134,25 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
     setError('');
     setHint('');
     try {
-      const previous = dueByKey.get(current.key);
-      const undo: SessionUndo = {
-        wordId: current.key,
+      // 会话队列与单词记录在同一事务里写入；失败不产生部分提交。
+      const result = await rateWordStep({
+        session,
+        key: current.key,
         status,
-        queue: [...session.queue],
-        entry: session.entries[current.key] ? { ...session.entries[current.key] } : undefined,
-        mastered: session.mastered,
-        review: previous ? { ...previous } : null,
-        at: Date.now()
-      };
-      const rated = status === 'retired'
-        ? { ...session, queue: session.queue.filter(key => key !== current.key), mastered: session.mastered + 1 }
-        : rateSessionWord(session, current.key, status).session;
-      const nextSession = pushUndo(rated, undo);
-      setSession(nextSession);
+        rating: {
+          term: current.term,
+          courseId: current.courseId,
+          moduleId: current.moduleId,
+          wordId: current.wordId,
+          phonetic: current.phonetic,
+          meanings: current.meanings,
+          example: current.example,
+          exampleTranslation: current.exampleTranslation
+        }
+      });
+      setSession(result.session);
       setRevealed(false);
-      await saveWordSession(nextSession);
-      const snapshot = {
-        term: current.term,
-        courseId: current.courseId,
-        moduleId: current.moduleId,
-        wordId: current.wordId,
-        phonetic: current.phonetic,
-        meanings: current.meanings,
-        example: current.example,
-        exampleTranslation: current.exampleTranslation
-      };
-      if (status === 'retired') {
-        await retireWord(snapshot);
-        setHint(`已把 ${current.term} 放进已认识词库`);
-      } else {
-        await saveWordRating({ ...snapshot, status });
-      }
+      if (status === 'retired') setHint(`已把 ${current.term} 放进已认识词库`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失败，请重试');
     } finally {
@@ -169,14 +166,13 @@ export function WordReviewSession({ due, fresh, modulePhrases, onFinish, onExit 
     setBusy(true);
     setError('');
     try {
-      const { session: restored, undo } = undoSessionWord(session);
+      const lastKey = (session.undo ?? [])[(session.undo ?? []).length - 1].wordId;
+      const fallbackTerm = byKey.get(lastKey)?.term;
+      const { session: restored, undo } = await undoWordStep(session, fallbackTerm);
       if (!undo) return;
       setSession(restored);
       setRevealed(false);
-      await saveWordSession(restored);
-      const term = byKey.get(undo.wordId)?.term ?? '';
-      if (undo.review) await restoreWordReview(undo.review);
-      else if (term) await removeWordReview(term);
+      const term = undo.term ?? fallbackTerm ?? '';
       setHint(term ? `已回退到 ${term}` : '已回退上一步');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '回退失败，请重试');

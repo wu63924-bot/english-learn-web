@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import type { CourseModule, SessionUndo, WordReview, WordReviewStatus, WordSession } from '../types/domain';
+import type { CourseModule, WordReview, WordReviewStatus, WordSession } from '../types/domain';
 import {
   countWordReviews,
-  removeWordReview,
-  restoreWordReview,
+  rateWordStep,
   retiredWordIdsForModule,
-  saveWordRating,
+  undoWordStep,
   wordReviewsForModule,
   wordStatusesForModule
 } from '../repositories/wordReviewRepository';
 import { getStudySummary } from '../repositories/studyRepository';
-import { getWordSession, saveWordSession } from '../repositories/settingsRepository';
-import { pushUndo, rateSessionWord, resumeWordSession, sessionProgress, undoSessionWord } from '../services/wordSession';
+import { getWordSession } from '../repositories/settingsRepository';
+import { resumeWordSession, sessionProgress } from '../services/wordSession';
 import { useWordSpeech } from '../hooks/useWordSpeech';
 import { examplePhrasesFor } from '../utils/phrases';
 import { SpeakerIcon } from './SpeakerIcon';
@@ -47,6 +46,7 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
   const [restored, setRestored] = useState(false);
   const [finished, setFinished] = useState(false);
   const [hint, setHint] = useState('');
+  const [error, setError] = useState('');
 
   const ids = useMemo(() => words.map(word => word.id), [words]);
   // 已认识的词永久移出队列，只留在词库。
@@ -77,14 +77,18 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
         ? [targetWord, ...queueIds.filter(id => id !== targetWord)]
         : queueIds;
       let next = resumeWordSession(saved, module.id, ordered);
-      if (!next.queue.length && ordered.length) next = resumeWordSession(undefined, module.id, ordered);
+      // 已完成过模块时再次进入＝再练一轮；未完成时保留本轮进度与回退栈，刷新后仍能回退一步。
+      if (alreadyDone && !next.queue.length && ordered.length) {
+        next = resumeWordSession(undefined, module.id, ordered);
+      }
       setSession(next);
+      setFinished(!next.queue.length && next.mastered > 0);
       setRestored(true);
     });
     return () => {
       active = false;
     };
-  }, [module.id, ids, targetWord, words]);
+  }, [alreadyDone, module.id, ids, targetWord, words]);
 
   useEffect(() => {
     setRevealed(false);
@@ -94,45 +98,38 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
     if (!session || !word || saving) return;
     setSaving(true);
     setHint('');
+    setError('');
     try {
       const phrasesForWord = examplePhrasesFor(word, module.content.phrases ?? []);
-      const undo: SessionUndo = {
-        wordId: word.id,
+      // 会话队列与单词记录在同一事务里写入；失败不产生部分提交。
+      const result = await rateWordStep({
+        session,
+        key: word.id,
         status,
-        queue: [...session.queue],
-        entry: session.entries[word.id] ? { ...session.entries[word.id] } : undefined,
-        mastered: session.mastered,
-        review: records[word.id] ? { ...records[word.id] } : null,
-        at: Date.now()
-      };
-      const rated = status === 'retired'
-        ? { ...session, queue: session.queue.filter(id => id !== word.id), mastered: session.mastered + 1 }
-        : rateSessionWord(session, word.id, status).session;
-      const nextSession = pushUndo(rated, undo);
-      setSession(nextSession);
-      setRevealed(false);
-      await saveWordSession(nextSession);
-      const saved = await saveWordRating({
-        term: word.term,
-        status: status === 'retired' ? 'known' : status,
-        retire: status === 'retired',
-        courseId: module.courseId,
-        moduleId: module.id,
-        wordId: word.id,
-        phonetic: word.phonetic,
-        meanings: word.meanings,
-        example: word.example,
-        exampleTranslation: word.exampleTranslation,
-        examplePhrases: phrasesForWord.length ? phrasesForWord : undefined,
-        now: new Date(undo.at)
+        rating: {
+          term: word.term,
+          courseId: module.courseId,
+          moduleId: module.id,
+          wordId: word.id,
+          phonetic: word.phonetic,
+          meanings: word.meanings,
+          example: word.example,
+          exampleTranslation: word.exampleTranslation,
+          examplePhrases: phrasesForWord.length ? phrasesForWord : undefined,
+          now: new Date()
+        }
       });
-      setRecords(current => ({ ...current, [word.id]: saved }));
-      setReviews(current => ({ ...current, [word.id]: saved.status }));
+      setSession(result.session);
+      setRevealed(false);
+      setRecords(current => ({ ...current, [word.id]: result.saved }));
+      setReviews(current => ({ ...current, [word.id]: result.saved.status }));
       if (status === 'retired') {
         setRetiredIds(current => new Set(current).add(word.id));
         setHint(`已把 ${word.term} 放进已认识词库`);
       }
-      if (!nextSession.queue.length) setFinished(true);
+      if (!result.session.queue.length) setFinished(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存失败，请重试');
     } finally {
       setSaving(false);
     }
@@ -142,44 +139,47 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
     if (!session || saving) return;
     if (!(session.undo ?? []).length) return;
     setSaving(true);
+    setError('');
     try {
-      const { session: restoredSession, undo } = undoSessionWord(session);
+      const lastKey = (session.undo ?? [])[(session.undo ?? []).length - 1].wordId;
+      const fallbackTerm = words.find(item => item.id === lastKey)?.term;
+      const { session: restoredSession, undo } = await undoWordStep(session, fallbackTerm);
       if (!undo) return;
+      const wordId = undo.wordId;
       setSession(restoredSession);
       setFinished(false);
       setRevealed(false);
-      await saveWordSession(restoredSession);
-      const term = words.find(item => item.id === undo.wordId)?.term ?? '';
       const review = undo.review;
       if (review) {
-        await restoreWordReview(review);
-        setRecords(current => ({ ...current, [undo.wordId]: review }));
-        setReviews(current => ({ ...current, [undo.wordId]: review.status }));
+        setRecords(current => ({ ...current, [wordId]: review }));
+        setReviews(current => ({ ...current, [wordId]: review.status }));
         setRetiredIds(current => {
           const next = new Set(current);
-          if (review.retiredAt !== undefined) next.add(undo.wordId);
-          else next.delete(undo.wordId);
+          if (review.retiredAt !== undefined) next.add(wordId);
+          else next.delete(wordId);
           return next;
         });
-      } else if (term) {
-        await removeWordReview(term);
+      } else {
         setRecords(current => {
           const next = { ...current };
-          delete next[undo.wordId];
+          delete next[wordId];
           return next;
         });
         setReviews(current => {
           const next = { ...current };
-          delete next[undo.wordId];
+          delete next[wordId];
           return next;
         });
         setRetiredIds(current => {
           const next = new Set(current);
-          next.delete(undo.wordId);
+          next.delete(wordId);
           return next;
         });
       }
+      const term = undo.term ?? fallbackTerm ?? '';
       setHint(term ? `已回退到 ${term}` : '已回退上一步');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '回退失败，请重试');
     } finally {
       setSaving(false);
     }
@@ -233,6 +233,7 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
             </button>
           </div>
           {hint && <p className="muted">{hint}</p>}
+          {error && <p className="error-text">{error}</p>}
         </article>
       </div>
     );
@@ -382,6 +383,7 @@ export function WordModule({ module, alreadyDone, onFinish }: Props) {
           </button>
           {hint && <span className="word-undo-hint">{hint}</span>}
         </div>
+        {error && <p className="error-text">{error}</p>}
       </div>
     </div>
   );

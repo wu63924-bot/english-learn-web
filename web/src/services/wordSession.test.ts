@@ -166,4 +166,31 @@ describe('word session queue', () => {
     expect(resumed.undo).toHaveLength(UNDO_LIMIT);
     expect(resumed.undo?.[UNDO_LIMIT - 1].at).toBe(now.getTime() + UNDO_LIMIT + 4);
   });
+
+  it('keeps an ungraduated review word in the queue when the recovered ids are passed in', () => {
+    // 复习会话：认识一次未毕业，词被回插到队列末尾。
+    const session = rateSessionWord(startWordSession('review:2026-12-07', ['w:commute'], now), 'w:commute', 'known').session;
+    expect(session.queue).toEqual(['w:commute']);
+    // 刷新后 due 列表里已经没有这个词；只要调用方把保存的队列 key 并入 ids，词就还在。
+    const resumed = resumeWordSession(session, 'review:2026-12-07', ['w:commute'], now);
+    expect(resumed.queue).toEqual(['w:commute']);
+    // 反之，只用当天新算出的 due/fresh ids 恢复会把未毕业的词过滤掉——这是修复前的行为。
+    // 反之，只用当天新算出的 due/fresh ids 恢复，未毕业的词会被过滤掉——这是修复前的行为。
+    expect(resumeWordSession(session, 'review:2026-12-07', ['w:other'], now).queue).not.toContain('w:commute');
+  });
+
+  it('keeps a finished session finished instead of restarting it', () => {
+    const ids = ['w:commute'];
+    const finished = rateSessionWord(
+      rateSessionWord(startWordSession('review:2026-12-07', ids, now), 'w:commute', 'known').session,
+      'w:commute',
+      'known'
+    ).session;
+    expect(finished.queue).toEqual([]);
+    expect(finished.mastered).toBe(1);
+    const resumed = resumeWordSession(finished, 'review:2026-12-07', ids, now);
+    // 队列空、进度与回退栈都保留；调用方不应再用 startWordSession 重开一轮。
+    expect(resumed.queue).toEqual([]);
+    expect(resumed.mastered).toBe(1);
+  });
 });

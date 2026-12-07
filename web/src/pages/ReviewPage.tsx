@@ -10,6 +10,7 @@ import {
 import type { NewWordCandidate } from '../repositories/wordReviewRepository';
 import { listModulePhrases } from '../repositories/courseRepository';
 import { AiError, generateDrill, type DrillResult } from '../services/aiClient';
+import { clearWordSession } from '../repositories/settingsRepository';
 import { applyAttempt, reviewReasonText } from '../services/reviewRules';
 import type { KnowledgePoint, PhraseItem, WordReview } from '../types/domain';
 import { todayKey } from '../utils/date';
@@ -111,6 +112,9 @@ export function ReviewPage() {
 
   async function finishWordSession() {
     setSession(null);
+    // 一轮走完：清掉当天的复习会话，下次「开始复习」才是新一轮；
+    // 刷新时不清，仍停留在完成页并保留回退。
+    await clearWordSession(`review:${todayKey()}`);
     await refreshWords();
   }
 

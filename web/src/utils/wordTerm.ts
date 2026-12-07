@@ -15,3 +15,13 @@ export function normalizeWordTerm(term: string): string {
 export function wordReviewId(term: string): string {
   return `w:${normalizeWordTerm(term)}`;
 }
+
+/**
+ * 会话队列 key → 词形。
+ * 模块会话用课程里的 wordId（无法反推词形），复习会话用 `new:<term>` 或 `w:<term>`。
+ */
+export function sessionKeyTerm(key: string): string | undefined {
+  if (key.startsWith('w:')) return key.slice(2);
+  if (key.startsWith('new:')) return key.slice(4);
+  return undefined;
+}

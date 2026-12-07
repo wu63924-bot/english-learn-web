@@ -1,7 +1,9 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../db/db';
 import { initializeDatabase } from '../db/seed';
+import type { WordSession } from '../types/domain';
+import { getWordSession } from './settingsRepository';
 import {
   countNewWordsToday,
   countRetiredWords,
@@ -9,11 +11,12 @@ import {
   listDueWordReviews,
   listNewWordCandidates,
   listRetiredWords,
-  removeWordReview,
-  restoreWordReview,
+  rateWordStep,
+  recoverSessionWords,
   retireWord,
   retiredWordIdsForModule,
   saveWordRating,
+  undoWordStep,
   unretireWord,
   wordStatusesForModule
 } from './wordReviewRepository';
@@ -112,17 +115,160 @@ describe('word review repository', () => {
     expect(due.map(item => item.term)).toEqual(['decide']);
   });
 
-  it('restores and removes word records for the undo button', async () => {
+  it('restores the previous record through the undo step', async () => {
     const before = await saveWordRating({ term: 'hope', status: 'unknown', now });
-    await retireWord({ term: 'hope', now });
+    const session: WordSession = {
+      scope: 'sample-1-word',
+      dateKey: '2026-12-07',
+      queue: ['sample-1-w1'],
+      entries: { 'sample-1-w1': { correctStreak: 0, wrongCount: 0, fuzzyUsed: false } },
+      mastered: 0,
+      total: 1,
+      startedAt: 1,
+      undo: []
+    };
+    const rated = await rateWordStep({
+      session,
+      key: 'sample-1-w1',
+      status: 'retired',
+      rating: { term: 'hope', now }
+    });
     expect((await db.wordReviews.get(before.id))?.retiredAt).toBe(now.getTime());
 
-    await restoreWordReview(before);
+    await undoWordStep(rated.session, 'hope');
     const restored = await db.wordReviews.get(before.id);
     expect(restored?.status).toBe('unknown');
     expect(restored?.retiredAt).toBeUndefined();
+  });
+});
 
-    await removeWordReview('hope');
-    expect(await db.wordReviews.get(before.id)).toBeUndefined();
+describe('atomic word rating step', () => {
+  function sessionWith(key: string, scope = 'sample-1-word'): WordSession {
+    return {
+      scope,
+      dateKey: '2026-12-07',
+      queue: [key, 'sample-1-w2'],
+      entries: { [key]: { correctStreak: 0, wrongCount: 0, fuzzyUsed: false } },
+      mastered: 0,
+      total: 2,
+      startedAt: 1,
+      undo: []
+    };
+  }
+
+  const rating = { term: 'commute', courseId: 'sample-1', moduleId: 'sample-1-word', wordId: 'sample-1-w1', now };
+
+  beforeEach(async () => {
+    await db.delete();
+    await initializeDatabase();
+  });
+
+  it('writes the word record and the session queue together', async () => {
+    const result = await rateWordStep({
+      session: sessionWith('sample-1-w1'),
+      key: 'sample-1-w1',
+      status: 'known',
+      rating
+    });
+    expect(result.previous).toBeNull();
+    expect(result.saved.status).toBe('known');
+    expect(result.session.queue).toEqual(['sample-1-w2', 'sample-1-w1']);
+    expect(result.session.undo).toHaveLength(1);
+    expect(await db.wordReviews.get('w:commute')).toEqual(result.saved);
+    expect(await getWordSession('sample-1-word')).toEqual(result.session);
+  });
+
+  it('uses the state just before the click as the undo snapshot', async () => {
+    const first = await rateWordStep({
+      session: sessionWith('sample-1-w1'),
+      key: 'sample-1-w1',
+      status: 'known',
+      rating
+    });
+    // 同一个词在本轮第二次被评级：回退快照必须是第一次评级之后的状态，而不是挂载时的旧值。
+    const second = await rateWordStep({
+      session: first.session,
+      key: 'sample-1-w1',
+      status: 'unknown',
+      rating
+    });
+    expect(second.previous).toEqual(first.saved);
+    const undo = (second.session.undo ?? [])[(second.session.undo ?? []).length - 1];
+    expect(undo.review).toEqual(first.saved);
+    expect(undo.queue).toEqual(first.session.queue);
+  });
+
+  it('rolls the word record back when the session write fails', async () => {
+    const spy = vi.spyOn(db.settings, 'put').mockRejectedValueOnce(new Error('boom'));
+    await expect(rateWordStep({
+      session: sessionWith('sample-1-w1'),
+      key: 'sample-1-w1',
+      status: 'known',
+      rating
+    })).rejects.toThrow('boom');
+    spy.mockRestore();
+    expect(await db.wordReviews.get('w:commute')).toBeUndefined();
+    expect(await getWordSession('sample-1-word')).toBeUndefined();
+  });
+
+  it('records retiredAt and keeps the pre-state for the retired path', async () => {
+    const before = await saveWordRating({ term: 'commute', status: 'fuzzy', now });
+    const result = await rateWordStep({
+      session: sessionWith('sample-1-w1'),
+      key: 'sample-1-w1',
+      status: 'retired',
+      rating
+    });
+    expect(result.previous).toEqual(before);
+    expect(result.saved.retiredAt).toBe(now.getTime());
+    expect(result.session.queue).toEqual(['sample-1-w2']);
+    expect(result.session.mastered).toBe(1);
+  });
+
+  it('restores both the queue and the record on undo', async () => {
+    const before = await saveWordRating({ term: 'commute', status: 'unknown', now });
+    const result = await rateWordStep({
+      session: sessionWith('sample-1-w1'),
+      key: 'sample-1-w1',
+      status: 'known',
+      rating
+    });
+    const undone = await undoWordStep(result.session, 'commute');
+    expect(undone.undo?.review).toEqual(before);
+    expect(undone.session.queue).toEqual(['sample-1-w1', 'sample-1-w2']);
+    expect(undone.session.mastered).toBe(0);
+    expect(await db.wordReviews.get('w:commute')).toEqual(before);
+    expect(await getWordSession('sample-1-word')).toEqual(undone.session);
+  });
+
+  it('removes a freshly created record when undoing the first rating', async () => {
+    const result = await rateWordStep({
+      session: sessionWith('sample-1-w1'),
+      key: 'sample-1-w1',
+      status: 'known',
+      rating
+    });
+    await undoWordStep(result.session);
+    expect(await db.wordReviews.get('w:commute')).toBeUndefined();
+    expect(await getWordSession('sample-1-word')).toMatchObject({ queue: ['sample-1-w1', 'sample-1-w2'] });
+  });
+
+  it('recovers ungraduated review words that left the due list', async () => {
+    // 复习会话里第一个回合：认识一次但未毕业（需要连续两次），词被排到后面。
+    const first = await rateWordStep({
+      session: sessionWith('new:commute', 'review:2026-12-07'),
+      key: 'new:commute',
+      status: 'known',
+      rating
+    });
+    expect(first.session.queue).toContain('new:commute');
+    // 刷新后：due 列表已不含该词、新词候选也把它当成已学；只能靠记录补回卡片。
+    const recovered = await recoverSessionWords(first.session.queue);
+    expect(recovered).toEqual([{ key: 'new:commute', review: first.saved }]);
+  });
+
+  it('ignores module keys when recovering because they are not word forms', async () => {
+    await saveWordRating({ term: 'commute', status: 'known', now });
+    expect(await recoverSessionWords(['sample-1-w1', 'sample-1-w2'])).toEqual([]);
   });
 });

@@ -31,6 +31,8 @@ export interface SessionUndo {
   mastered: number;
   /** 点击前的单词记录，null 表示当时还没有记录 */
   review: WordReview | null;
+  /** 会话 key 对应的词形；旧会话可能没有，回退时作兜底用 */
+  term?: string;
   at: Timestamp;
 }
 
