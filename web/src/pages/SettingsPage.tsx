@@ -4,7 +4,7 @@ import { Card, PageHeader } from '../components/UI';
 import { backupCounts, createBackup, parseBackup, restoreBackup } from '../services/backupService';
 import { generateCourse, getAiHealth, aiBaseUrl, AiError, type AiHealth } from '../services/aiClient';
 import { saveGeneratedCourse, nextCourseNumber } from '../services/courseImport';
-import { nextCourseInput, ensurePlanBatch, nextPlanStartNumber, courseFocus } from '../services/nextCourse';
+import { nextCourseInput, ensurePlanBatch, nextPlanStartNumber, courseFocus, planSyllabusLabels } from '../services/nextCourse';
 import {
   appendPlanUnits,
   createPlan,
@@ -25,6 +25,7 @@ import { generatePlan } from '../services/aiClient';
 import { getTodayUsage } from '../repositories/aiUsageRepository';
 import type { AiUsageSummary } from '../repositories/aiUsageRepository';
 import { listWeakLabels } from '../repositories/knowledgeRepository';
+import { courseVocabularyPlan } from '../repositories/wordReviewRepository';
 import { failedGradeCount, listPendingGrades, pendingGradeCount, processPendingGrades } from '../services/aiQueue';
 import { getAiAccessToken, getSyncToken, setAiAccessToken, setSyncToken } from '../repositories/settingsRepository';
 import { downloadSnapshot, uploadSnapshot } from '../services/syncClient';
@@ -266,7 +267,7 @@ export function SettingsPage() {
       const learned = (plan?.units ?? [])
         .filter(unit => unit.status === 'done')
         .map(unit => `${unit.topic}（${unit.grammar}）`);
-      const units = await generatePlan({ startNumber, startLevel, targetLevel, learned });
+      const units = await generatePlan({ startNumber, startLevel, targetLevel, learned, syllabus: planSyllabusLabels(plan ?? undefined) });
       const created = await createPlan({ startLevel, targetLevel, startNumber, units });
       setPlan(created);
       await refreshNext();
@@ -288,7 +289,8 @@ export function SettingsPage() {
         startNumber,
         startLevel: plan.startLevel,
         targetLevel: plan.targetLevel,
-        learned
+        learned,
+        syllabus: planSyllabusLabels(plan)
       });
       setPlan(await appendPlanUnits(plan, startNumber, units));
     } catch (reason) {
@@ -308,7 +310,7 @@ export function SettingsPage() {
       const current = await getLearningPlan() ?? plan ?? undefined;
       const { keep, startNumber } = planReplacement(current, await nextCourseNumber());
       const learned = keep.map(unit => `${unit.topic}（${unit.grammar}）`);
-      const units = await generatePlan({ startNumber, startLevel, targetLevel, learned });
+      const units = await generatePlan({ startNumber, startLevel, targetLevel, learned, syllabus: planSyllabusLabels(current) });
       const created = await createPlan({
         startLevel,
         targetLevel,
@@ -392,12 +394,16 @@ export function SettingsPage() {
     try {
       await ensurePlanBatch();
       const input = await nextCourseInput();
+      const vocab = await courseVocabularyPlan();
       const { course, provider } = await generateCourse({
         number: input.number,
         topic: input.topic,
         level: input.level,
         goal: input.goal,
-        focus: courseFocus(input, weakLabels)
+        focus: courseFocus(input, weakLabels),
+        // 词汇分工：模糊/到期的词进本课复习，已掌握的词不再当新词
+        reviewTerms: vocab.reviewTerms,
+        excludeTerms: vocab.excludeTerms
       });
       const saved = await saveGeneratedCourse({ number: input.number, payload: course, provider });
       if (input.planUnitNumber !== undefined) await markUnitGenerated(input.planUnitNumber, saved.course.id);

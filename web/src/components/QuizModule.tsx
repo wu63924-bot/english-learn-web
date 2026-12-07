@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChoiceQuestion, FillQuestion, ModuleStatus, Question, TranslateQuestion } from '../types/domain';
-import { getModuleAnswers, saveAiGrade, saveAnswer, saveGradedAnswer } from '../repositories/answerRepository';
+import { applyAiGrade, getModuleAnswers, saveAnswer, saveGradedAnswer } from '../repositories/answerRepository';
 import { updateModuleStatus } from '../repositories/courseRepository';
 import { gradeOrQueue, listPendingGrades } from '../services/aiQueue';
 import { getModulePosition, saveModulePosition } from '../repositories/modulePositionRepository';
 import { AiError } from '../services/aiClient';
 import { recordKnowledgeAttempt } from '../services/knowledgeUpdate';
 import { gradeChoice, gradeFill, isAnswered } from '../utils/grading';
+import { deriveGradeVariant } from '../utils/gradeVariant';
 import { QuestionCard, type QuestionGrade } from './QuestionCard';
 
 interface Props {
@@ -239,16 +240,27 @@ export function QuizModule({ courseId, moduleId, moduleStatus, questions, finish
         reference: item.reference,
         answer: value,
         keyPoints: item.keyPoints,
-        knowledgeIds: item.knowledgeIds
+        knowledgeIds: item.knowledgeIds,
+        // 批改标准按题型区分：改错 / 英译汉 / 汉译英
+        variant: deriveGradeVariant(item),
+        focus: item.instruction
       });
       if (outcome.queued || !outcome.grade) {
         setQueuedIds(current => new Set(current).add(item.id));
         return;
       }
       const result = outcome.grade;
-      await saveAiGrade({ courseId, moduleId, question: item, value, status: result.status, feedback: result.feedback });
-      if (result.status === 'correct') await recordKnowledgeAttempt(item, 'correct');
-      else if (result.status === 'partial') await recordKnowledgeAttempt(item, 'wrong');
+      // 「无法判断」不推进知识点；正确、部分正确、错误都算一次真实作答。
+      const applied = await applyAiGrade({
+        courseId,
+        moduleId,
+        question: item,
+        value,
+        status: result.status,
+        feedback: result.feedback,
+        outcome: result.status === 'uncertain' ? null : result.status === 'correct' ? 'correct' : 'wrong'
+      });
+      if (!applied) throw new AiError('UNKNOWN', '这道题所属的课程已不存在，批改结果未保存');
       setQueuedIds(current => {
         if (!current.has(item.id)) return current;
         const next = new Set(current);

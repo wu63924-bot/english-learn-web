@@ -81,6 +81,55 @@ describe('offline AI grading queue', () => {
     expect((await db.knowledge.get('ai-9-k1'))?.correctStreak).toBe(1);
   });
 
+  it('treats an incorrect verdict as a real mistake and advances knowledge', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    await gradeOrQueue(input);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelope('incorrect')));
+    expect(await processPendingGrades()).toBe(1);
+
+    const stored = await db.grades.get('grade:ai-9:ai-9-reading:ai-9-rq2');
+    expect(stored?.status).toBe('incorrect');
+    // 错误是真实作答结果：知识点记错，错题本留档
+    expect((await db.knowledge.get('ai-9-k1'))?.wrongStreak).toBe(1);
+    expect(await db.mistakes.get('ai-9:ai-9-reading:ai-9-rq2')).toBeTruthy();
+  });
+
+  it('leaves knowledge and mistakes untouched for an uncertain verdict', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    await gradeOrQueue(input);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelope('uncertain')));
+    expect(await processPendingGrades()).toBe(1);
+
+    expect((await db.grades.get('grade:ai-9:ai-9-reading:ai-9-rq2'))?.status).toBe('uncertain');
+    expect((await db.knowledge.get('ai-9-k1'))?.wrongStreak).toBe(0);
+    expect(await db.mistakes.get('ai-9:ai-9-reading:ai-9-rq2')).toBeUndefined();
+  });
+
+  it('derives the grade variant for legacy queued records that have none', async () => {
+    await db.pendingAi.put({
+      id: 'ai-9:ai-9-reading:ai-9-legacy',
+      courseId: 'ai-9',
+      moduleId: 'ai-9-reading',
+      questionId: 'ai-9-legacy',
+      prompt: '把这句话译成英文：她想学习。',
+      reference: 'She wants to study.',
+      answer: 'She wants to study.',
+      status: 'pending',
+      createdAt: 0
+    });
+    const bodies: { variant?: string; focus?: string }[] = [];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return envelope('correct');
+    }));
+
+    expect(await processPendingGrades()).toBe(1);
+    // 旧记录没有 variant 字段：按题干推导成「汉译英」，而不是退回通用标准
+    expect(bodies[0]?.variant).toBe('zh-en');
+  });
+
   it('does not overwrite a newer answer with a stale queued grade', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
     await gradeOrQueue(input);

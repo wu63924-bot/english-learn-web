@@ -12,6 +12,7 @@ import { applyWordRating } from '../services/wordReviewRules';
 import { pushUndo, rateSessionWord, undoSessionWord } from '../services/wordSession';
 import { mergeWordSession, updateSettings } from './settingsRepository';
 import { normalizeWordTerm, sessionKeyTerm, wordReviewId } from '../utils/wordTerm';
+import { pickExcludeTerms, pickReviewTerms } from '../services/vocabSelection';
 
 const RANK: Record<WordReviewStatus, number> = { unknown: 0, fuzzy: 1, known: 2 };
 
@@ -343,4 +344,13 @@ export async function recoverSessionWords(
     if (review) recovered.push({ key: entry.key, review });
   }
   return recovered;
+}
+
+/**
+ * 生成课程前的词汇分工：哪些词必须复习、哪些词已经掌握不要再教。
+ * 只读，不写库。
+ */
+export async function courseVocabularyPlan(now: number = Date.now()): Promise<{ reviewTerms: string[]; excludeTerms: string[] }> {
+  const reviews = await db.wordReviews.toArray();
+  return { reviewTerms: pickReviewTerms(reviews, now), excludeTerms: pickExcludeTerms(reviews) };
 }

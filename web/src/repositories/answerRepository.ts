@@ -1,6 +1,7 @@
 import { db } from '../db/db';
 import type { AnswerRecord, Grade, GradeStatus, Question } from '../types/domain';
 import { todayKey } from '../utils/date';
+import { recordKnowledgeAttempt, type AttemptOutcome } from '../services/knowledgeUpdate';
 
 /** Deterministic id: re-saving the same question overwrites instead of duplicating. */
 export function answerRecordId(courseId: string, moduleId: string, questionId: string): string {
@@ -113,14 +114,14 @@ export async function saveAiGrade(input: SaveAiGradeInput): Promise<boolean> {
     await db.grades.put(grade);
     if (input.status === 'correct') {
       await db.mistakes.delete(answer.id);
-    } else if (input.status === 'partial') {
+    } else if (input.status === 'partial' || input.status === 'incorrect') {
       await db.mistakes.put({
         id: answer.id,
         courseId: answer.courseId,
         moduleId: answer.moduleId,
         questionId: answer.questionId,
         wrongValue: input.value,
-        reason: 'AI 判定部分正确',
+        reason: input.status === 'incorrect' ? 'AI 判定错误' : 'AI 判定部分正确',
         createdAt: now,
         updatedAt: now
       });
@@ -128,6 +129,25 @@ export async function saveAiGrade(input: SaveAiGradeInput): Promise<boolean> {
     saved = true;
   });
   return saved;
+}
+
+export interface ApplyAiGradeInput extends SaveAiGradeInput {
+  question: Question;
+  /** 知识点推进方向；null 表示「无法判断」，不推进 */
+  outcome: AttemptOutcome | null;
+}
+
+/**
+ * 在线批改落地：写入批改与推进知识点在同一事务里提交，
+ * 避免出现「成绩已存、知识点没动」的半成品状态（离线队列早已这样处理）。
+ */
+export async function applyAiGrade(input: ApplyAiGradeInput): Promise<boolean> {
+  return db.transaction('rw', [db.answers, db.grades, db.mistakes, db.courses, db.courseModules, db.knowledge], async () => {
+    const saved = await saveAiGrade(input);
+    if (!saved) return false;
+    if (input.outcome) await recordKnowledgeAttempt(input.question, input.outcome);
+    return true;
+  });
 }
 
 export interface ModuleAnswers {

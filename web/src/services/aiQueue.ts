@@ -3,6 +3,7 @@ import type { PendingAiGrade } from '../types/domain';
 import { AiError, gradeAnswer, type AiGrade } from './aiClient';
 import { answerRecordId, saveAiGrade } from '../repositories/answerRepository';
 import { recordKnowledgeAttempt } from './knowledgeUpdate';
+import { deriveGradeVariant, type GradeVariant } from '../utils/gradeVariant';
 
 export interface QueueGradeInput {
   courseId: string;
@@ -13,6 +14,10 @@ export interface QueueGradeInput {
   answer: string;
   keyPoints?: string[];
   knowledgeIds?: string[];
+  /** 改错 / 英译汉 / 汉译英 */
+  variant?: GradeVariant;
+  /** 题目要求或考查点 */
+  focus?: string;
 }
 
 export interface QueueGradeResult {
@@ -39,6 +44,9 @@ export async function gradeOrQueue(input: QueueGradeInput): Promise<QueueGradeRe
         answer: input.answer,
         keyPoints: input.keyPoints,
         knowledgeIds: input.knowledgeIds,
+        // 记下题型与考查点，联网后重试仍按同一套标准批改。
+        variant: input.variant ?? deriveGradeVariant({ prompt: input.prompt }),
+        focus: input.focus,
         status: 'pending',
         createdAt: Date.now()
       });
@@ -73,6 +81,7 @@ async function runPendingGrades(retryFailed: boolean): Promise<number> {
         await db.pendingAi.delete(item.id);
         continue;
       }
+      const variant = item.variant ?? deriveGradeVariant({ prompt: item.prompt });
       const grade = await gradeAnswer({
         courseId: item.courseId,
         moduleId: item.moduleId,
@@ -80,7 +89,9 @@ async function runPendingGrades(retryFailed: boolean): Promise<number> {
         prompt: item.prompt,
         reference: item.reference,
         answer: item.answer,
-        keyPoints: item.keyPoints
+        keyPoints: item.keyPoints,
+        variant,
+        focus: item.focus
       });
       const latest = await db.answers.get(answerId);
       if (latest && latest.value !== item.answer) {
@@ -105,7 +116,8 @@ async function runPendingGrades(retryFailed: boolean): Promise<number> {
           });
           // The course or module was deleted while the response was in flight.
           if (!saved) return 'deleted' as const;
-          if (grade.status === 'correct' || grade.status === 'partial') {
+          // 只有「无法判断」不推进知识点：错误属于真实作答结果，要记错题。
+          if (grade.status !== 'uncertain') {
             await recordKnowledgeAttempt(
               { kind: 'translate', id: item.questionId, prompt: item.prompt, reference: item.reference, knowledgeIds: item.knowledgeIds },
               grade.status === 'correct' ? 'correct' : 'wrong'

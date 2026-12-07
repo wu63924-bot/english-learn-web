@@ -2,6 +2,7 @@ import type { AiCallKind, AiCallStatus } from '../types/domain';
 import { recordAiUsage } from '../repositories/aiUsageRepository';
 import { getAiAccessToken } from '../repositories/settingsRepository';
 import { assertGeneratedCourse, type GeneratedCoursePayload } from './coursePayload';
+import type { GradeVariant } from '../utils/gradeVariant';
 
 const DEFAULT_BASE_URL = 'http://127.0.0.1:8788';
 
@@ -138,11 +139,17 @@ export interface GenerateCourseInput {
   focus?: string;
   level?: string;
   goal?: string;
+  /** 本课必须复习的词（来自单词记录） */
+  reviewTerms?: string[];
+  /** 已掌握、不要再当新词教的词 */
+  excludeTerms?: string[];
 }
 
 export async function generateCourse(input: GenerateCourseInput, overrides: AiCallOverrides = {}): Promise<{ course: GeneratedCoursePayload; provider: 'mock' | 'live' }> {
   const envelope = await call<unknown>('/api/course/generate', input, {
-    idempotencyKey: `generate-${input.number}-${hash(input.topic)}`,
+    // 自适应难度（focus/level）与词汇分工（复习词/已掌握词）都会改变课程内容，
+    // 键里必须带上，否则同一课号在 10 分钟内重试会命中旧缓存。
+    idempotencyKey: `generate-${input.number}-${hash(`${input.topic}|${input.focus ?? ''}|${input.level ?? ''}|${(input.reviewTerms ?? []).join(',')}|${(input.excludeTerms ?? []).length}`)}`,
     kind: 'generate',
     ...overrides
   });
@@ -164,10 +171,14 @@ export interface GradeAnswerInput {
   reference: string;
   answer: string;
   keyPoints?: string[];
+  /** 改错 / 英译汉 / 汉译英，决定批改标准 */
+  variant?: GradeVariant;
+  /** 题目要求或考查点，作为批改依据 */
+  focus?: string;
 }
 
 export interface AiGrade {
-  status: 'correct' | 'partial' | 'uncertain';
+  status: 'correct' | 'partial' | 'incorrect' | 'uncertain';
   feedback: string;
 }
 
@@ -176,14 +187,16 @@ export async function gradeAnswer(input: GradeAnswerInput, overrides: AiCallOver
     prompt: input.prompt,
     reference: input.reference,
     answer: input.answer,
-    keyPoints: input.keyPoints
+    keyPoints: input.keyPoints,
+    variant: input.variant,
+    focus: input.focus
   }, {
-    idempotencyKey: `grade-${input.courseId}-${input.questionId}-${hash(input.answer)}`,
+    idempotencyKey: `grade-${input.courseId}-${input.questionId}-${hash(`${input.variant ?? ''}|${input.answer}`)}`,
     kind: 'grade',
     ...overrides
   });
   const status = envelope.data?.status;
-  if (status !== 'correct' && status !== 'partial' && status !== 'uncertain') {
+  if (status !== 'correct' && status !== 'partial' && status !== 'incorrect' && status !== 'uncertain') {
     throw new AiError('BAD_PAYLOAD', 'AI 批改结果不合法，已忽略');
   }
   return { status, feedback: typeof envelope.data.feedback === 'string' ? envelope.data.feedback : '' };
@@ -241,7 +254,7 @@ export interface PlanUnitResult {
 }
 
 export async function generatePlan(
-  input: { startNumber: number; startLevel: string; targetLevel: string; learned: string[] },
+  input: { startNumber: number; startLevel: string; targetLevel: string; learned: string[]; syllabus?: string[] },
   overrides: AiCallOverrides = {}
 ): Promise<PlanUnitResult[]> {
   const envelope = await call<{ units: PlanUnitResult[] }>('/api/plan', input, {

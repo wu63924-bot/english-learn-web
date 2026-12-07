@@ -296,6 +296,10 @@ export interface PendingAiGrade {
   reference: string;
   answer: string;
   keyPoints?: string[];
+  /** 批改类型；旧离线记录没有这个字段，重试时按题干推导 */
+  variant?: 'correct' | 'en-zh' | 'zh-en';
+  /** 题目要求或考查点 */
+  focus?: string;
   knowledgeIds?: string[];
   status: 'pending' | 'failed';
   createdAt: Timestamp;

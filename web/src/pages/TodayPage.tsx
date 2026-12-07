@@ -5,7 +5,7 @@ import { getCourseModules, getCurrentCourse, startCourse } from '../repositories
 import { getLastAnsweredModuleId } from '../repositories/answerRepository';
 import { getStudySummary } from '../repositories/studyRepository';
 import { listWeakLabels } from '../repositories/knowledgeRepository';
-import { countWordReviews } from '../repositories/wordReviewRepository';
+import { countWordReviews, courseVocabularyPlan } from '../repositories/wordReviewRepository';
 import { generateCourse } from '../services/aiClient';
 import { saveGeneratedCourse } from '../services/courseImport';
 import { nextCourseInput, ensurePlanBatch, courseFocus } from '../services/nextCourse';
@@ -67,12 +67,16 @@ export function TodayPage() {
         const weak = await listWeakLabels();
         await ensurePlanBatch();
         const input = await nextCourseInput();
+        const vocab = await courseVocabularyPlan();
         const { course: payload, provider } = await generateCourse({
           number: input.number,
           topic: input.topic,
           level: input.level,
           goal: input.goal,
-          focus: courseFocus(input, weak)
+          focus: courseFocus(input, weak),
+          // 与设置页一致：复习词进本课，已掌握的词不再当新词
+          reviewTerms: vocab.reviewTerms,
+          excludeTerms: vocab.excludeTerms
         });
         const saved = await saveGeneratedCourse({ number: input.number, payload, provider });
         if (input.planUnitNumber !== undefined) await markUnitGenerated(input.planUnitNumber, saved.course.id);
