@@ -35,7 +35,11 @@ export class OpenAiProvider implements AiProvider {
 
   async generateCourse(request: GenerateCourseRequest, signal?: AbortSignal): Promise<ProviderResult<GeneratedCourse>> {
     const result = await this.chat(courseMessages(request), signal);
-    return { data: normalizeCourse(result.json, `ai-${request.number}`), usage: result.usage };
+    const data = normalizeCourse(result.json, `ai-${request.number}`, {
+      reviewTerms: request.reviewTerms,
+      excludeTerms: request.excludeTerms
+    });
+    return { data, usage: result.usage };
   }
 
   async grade(request: GradeRequest, signal?: AbortSignal): Promise<ProviderResult<GradeResult>> {

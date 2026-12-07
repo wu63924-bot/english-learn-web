@@ -1,4 +1,5 @@
 import type { ChoiceQuestion, GrammarSection, GlossaryItem, PhraseItem, Question, WordItem } from '../src/types/domain.ts';
+import type { GradeVariant } from './teachingSpec.ts';
 
 export interface GenerateCourseRequest {
   number: number;
@@ -6,6 +7,10 @@ export interface GenerateCourseRequest {
   focus?: string;
   level?: string;
   goal?: string;
+  /** 必须复习的词（来自学习者自己的单词记录），要出现在 words 里 */
+  reviewTerms?: string[];
+  /** 已经掌握的词，不要再当新词教 */
+  excludeTerms?: string[];
 }
 
 export interface GradeRequest {
@@ -13,6 +18,10 @@ export interface GradeRequest {
   reference: string;
   answer: string;
   keyPoints?: string[];
+  /** 题型：改错 / 英译汉 / 汉译英，决定批改标准 */
+  variant?: GradeVariant;
+  /** 题目指定要考的知识点或要求用词 */
+  focus?: string;
 }
 
 export interface TutorRequest {
@@ -49,7 +58,7 @@ export interface GeneratedCourse {
   reviewQuestions: Question[];
 }
 
-export type GradeStatus = 'correct' | 'partial' | 'uncertain';
+export type GradeStatus = 'correct' | 'partial' | 'incorrect' | 'uncertain';
 
 export interface GradeResult {
   status: GradeStatus;
@@ -121,6 +130,8 @@ export interface PlanRequest {
   targetLevel: PlanLevel;
   count: number;
   learned: string[];
+  /** 本地语法大纲里还没学的点，按顺序给出，模型只负责主题与情境 */
+  syllabus?: string[];
 }
 
 export interface PlanUnitDraft {

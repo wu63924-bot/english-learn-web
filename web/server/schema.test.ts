@@ -18,7 +18,14 @@ const raw = {
   words: [
     { term: 'one', phonetic: '/wʌn/', meanings: ['num. 一'], example: 'One book.', exampleTranslation: '一本书。' },
     { term: 'two', phonetic: '/tuː/', meanings: ['num. 二'], example: 'Two books.', exampleTranslation: '两本书。' },
-    { term: 'three', phonetic: '/θriː/', meanings: ['num. 三'], example: 'Three books.', exampleTranslation: '三本书。' }
+    { term: 'three', phonetic: '/θriː/', meanings: ['num. 三'], example: 'Three books.', exampleTranslation: '三本书。' },
+    { term: 'four', phonetic: '/fɔː/', meanings: ['num. 四'], example: 'Four books.', exampleTranslation: '四本书。' },
+    { term: 'five', phonetic: '/faɪv/', meanings: ['num. 五'], example: 'Five books.', exampleTranslation: '五本书。' },
+    { term: 'six', phonetic: '/sɪks/', meanings: ['num. 六'], example: 'Six books.', exampleTranslation: '六本书。' },
+    { term: 'seven', phonetic: '/ˈsevn/', meanings: ['num. 七'], example: 'Seven books.', exampleTranslation: '七本书。' },
+    { term: 'eight', phonetic: '/eɪt/', meanings: ['num. 八'], example: 'Eight books.', exampleTranslation: '八本书。' },
+    { term: 'nine', phonetic: '/naɪn/', meanings: ['num. 九'], example: 'Nine books.', exampleTranslation: '九本书。' },
+    { term: 'ten', phonetic: '/ten/', meanings: ['num. 十'], example: 'Ten books.', exampleTranslation: '十本书。' }
   ],
   phrases: [
     { phrase: 'enjoy reading', meaning: '喜欢阅读' },
@@ -26,9 +33,20 @@ const raw = {
   ],
   grammarSections: [
     {
-      title: 'Test',
+      title: '一般现在时',
+      rule: '第三人称单数动词加 -s',
+      pattern: '主语 + 动词(-s)',
+      trap: { wrong: 'She go.', right: 'She goes.', note: '主语单数' },
       body: 'Test body.',
       examples: [{ en: 'I enjoy reading.', zh: '我喜欢阅读。' }]
+    },
+    {
+      title: '动名词',
+      rule: '介词后接 doing',
+      pattern: '介词 + doing',
+      trap: { wrong: 'good at speak', right: 'good at speaking', note: '介词后接 doing' },
+      body: 'Second body.',
+      examples: [{ en: 'I am good at speaking.', zh: '我擅长说话。' }]
     }
   ],
   grammarQuestions: [choice('G1'), choice('G2'), choice('G3'), choice('G4'), choice('G5')],
@@ -36,7 +54,7 @@ const raw = {
   passageTranslation: '测试短文。',
   passageGlossary: [{ term: 'extra', phonetic: '/ˈekstrə/', meaning: '额外的' }],
   readingQuestions: [choice('R1'), choice('R2'), choice('R3'), choice('R4'), choice('R5')],
-  knowledgeLabels: ['Test point'],
+  knowledgeLabels: ['一般现在时', '动名词作宾语', '学习习惯'],
   reviewQuestions: [
     { kind: 'translate', variant: 'correct', prompt: '改正：He enjoy to read.', instruction: '改写为正确的英文句子：考查 enjoy 后接 doing', reference: 'He enjoys reading.', explanation: 'enjoy 接 doing', knowledge: 0 },
     { kind: 'translate', variant: 'correct', prompt: '改正：She want go.', reference: 'She wants to go.', explanation: '第三人称单数', knowledge: 0 },
@@ -83,14 +101,23 @@ describe('course schema', () => {
   it('keeps grammar rule cards and question sections', () => {
     const withCards = {
       ...raw,
-      grammarSections: [{
-        title: 'Test',
-        rule: '第三人称单数加 -s',
-        pattern: '主语 + 动词(-s)',
-        signal: 'every day',
-        trap: { wrong: 'She go.', right: 'She goes.', note: '主语单数' },
-        body: 'Test body.'
-      }],
+      grammarSections: [
+        {
+          title: 'Test',
+          rule: '第三人称单数加 -s',
+          pattern: '主语 + 动词(-s)',
+          signal: 'every day',
+          trap: { wrong: 'She go.', right: 'She goes.', note: '主语单数' },
+          body: 'Test body.'
+        },
+        {
+          title: 'Second',
+          rule: '介词后接 doing',
+          pattern: '介词 + doing',
+          trap: { wrong: 'good at speak', right: 'good at speaking', note: '介词后接 doing' },
+          body: 'Second body.'
+        }
+      ],
       grammarQuestions: [
         { ...choice('G1'), section: 0 },
         { ...choice('G2'), section: 5 },

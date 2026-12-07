@@ -16,6 +16,7 @@ import type {
   TutorRequest
 } from './provider.ts';
 import { normalizeCourse, normalizeDrill, normalizeGrade, normalizePlan, normalizeTutor } from './schema.ts';
+import { normalizeSpecText } from './teachingSpec.ts';
 
 const MOCK_PLAN_TOPICS = [
   ['一般现在时与日常作息', '一般现在时第三人称单数', '日常作息词汇'],
@@ -42,7 +43,22 @@ export class MockProvider implements AiProvider {
 
   async generateCourse(request: GenerateCourseRequest, signal?: AbortSignal): Promise<ProviderResult<GeneratedCourse>> {
     await delay(this.config.mockLatencyMs, signal);
-    return { data: normalizeCourse(buildRawCourse(request), `ai-${request.number}`), usage: { inputTokens: 0, outputTokens: 0 } };
+    // 模拟模式下也要遵守「复习词进课、已掌握词不进课」的约定，否则真实链路与离线链路行为不一致。
+    const raw = buildRawCourse(request);
+    const excluded = new Set((request.excludeTerms ?? []).map(normalizeSpecText));
+    const words = raw.words.filter(word => !excluded.has(normalizeSpecText(word.term)));
+    const have = new Set(words.map(word => normalizeSpecText(word.term)));
+    for (const term of request.reviewTerms ?? []) {
+      const key = normalizeSpecText(term);
+      if (!key || have.has(key)) continue;
+      have.add(key);
+      words.unshift(mockReviewWord(term));
+    }
+    const course = normalizeCourse({ ...raw, words }, `ai-${request.number}`, {
+      reviewTerms: request.reviewTerms,
+      excludeTerms: request.excludeTerms
+    });
+    return { data: course, usage: { inputTokens: 0, outputTokens: 0 } };
   }
 
   async grade(request: GradeRequest, signal?: AbortSignal): Promise<ProviderResult<GradeResult>> {
@@ -106,7 +122,14 @@ function normalize(value: string): string {
 function mockGrade(request: GradeRequest): GradeResult {
   const expected = normalize(request.reference);
   const actual = normalize(request.answer);
-  if (!actual) return { status: 'uncertain', feedback: '没有看到有效译文，无法判断。' };
+  if (!actual) return { status: 'uncertain', feedback: '没有看到有效答案，无法判断。' };
+  const variant = request.variant ?? 'en-zh';
+  if (variant === 'zh-en' && !/[a-z]/.test(actual)) {
+    return { status: 'incorrect', feedback: '答案里没有英文句子（模拟批改）。' };
+  }
+  if (variant === 'en-zh' && !/[\u4e00-\u9fa5]/.test(actual)) {
+    return { status: 'incorrect', feedback: '答案不是中文译文（模拟批改）。' };
+  }
   if (actual === expected) return { status: 'correct', feedback: '与参考译文一致（模拟批改）。' };
   const points = request.keyPoints ?? [];
   const hit = points.filter(point => {
@@ -117,6 +140,17 @@ function mockGrade(request: GradeRequest): GradeResult {
     return { status: 'partial', feedback: '覆盖了部分要点，仍有遗漏（模拟批改）。' };
   }
   return { status: 'uncertain', feedback: '模拟模式无法判断语义是否等价，请人工核对。' };
+}
+
+/** 模拟模式下的复习词占位：结构完整、能被校验，但不追求真实音标。 */
+function mockReviewWord(term: string): RawCourse['words'][number] {
+  return {
+    term,
+    phonetic: '/ˈmɒk/',
+    meanings: ['n. 复习词（模拟占位）'],
+    example: `We review the word ${term} in class.`,
+    exampleTranslation: `我们在课上复习 ${term} 这个词。`
+  };
 }
 
 function buildRawCourse(request: GenerateCourseRequest): RawCourse {
@@ -163,6 +197,111 @@ function buildRawCourse(request: GenerateCourseRequest): RawCourse {
         meanings: ['adj. 空闲的'],
         example: 'Use your spare time to listen to English.',
         exampleTranslation: '用空闲时间听英语。'
+      },
+      {
+        term: 'steady',
+        phonetic: '/ˈstedi/',
+        meanings: ['adj. 稳定的'],
+        example: 'She keeps a steady habit of reading.',
+        exampleTranslation: '她保持着稳定阅读的习惯。'
+      },
+      {
+        term: 'article',
+        phonetic: '/ˈɑːtɪkl/',
+        meanings: ['n. 文章'],
+        example: 'She reads a short article every morning.',
+        exampleTranslation: '她每天早上读一篇短文。'
+      },
+      {
+        term: 'podcast',
+        phonetic: '/ˈpɒdkɑːst/',
+        meanings: ['n. 播客'],
+        example: 'He listens to a podcast on the way to work.',
+        exampleTranslation: '他上班路上听播客。'
+      },
+      {
+        term: 'instead',
+        phonetic: '/ɪnˈsted/',
+        meanings: ['adv. 代替；反而'],
+        example: 'Instead of studying for hours, she studies every day.',
+        exampleTranslation: '她不熬夜长时间学习，而是每天学一点。'
+      },
+      {
+        term: 'teacher',
+        phonetic: '/ˈtiːtʃə/',
+        meanings: ['n. 老师'],
+        example: 'Her teacher says progress comes from small steps.',
+        exampleTranslation: '她的老师说进步来自小步积累。'
+      },
+      {
+        term: 'practise',
+        phonetic: '/ˈpræktɪs/',
+        meanings: ['v. 练习'],
+        example: 'She practises English every morning.',
+        exampleTranslation: '她每天早上练英语。'
+      },
+      {
+        term: 'notes',
+        phonetic: '/nəʊts/',
+        meanings: ['n. 笔记'],
+        example: 'He writes down three notes every day.',
+        exampleTranslation: '他每天记三条笔记。'
+      },
+      {
+        term: 'lesson',
+        phonetic: '/ˈlesn/',
+        meanings: ['n. 课程'],
+        example: 'Each lesson takes twenty minutes.',
+        exampleTranslation: '每节课二十分钟。'
+      },
+      {
+        term: 'quiet',
+        phonetic: '/ˈkwaɪət/',
+        meanings: ['adj. 安静的'],
+        example: 'The library is quiet in the morning.',
+        exampleTranslation: '早上图书馆很安静。'
+      },
+      {
+        term: 'early',
+        phonetic: '/ˈɜːli/',
+        meanings: ['adv. 早'],
+        example: 'She gets up early on weekdays.',
+        exampleTranslation: '她工作日早起。'
+      },
+      {
+        term: 'remember',
+        phonetic: '/rɪˈmembə/',
+        meanings: ['v. 记得'],
+        example: 'I remember ten new words a day.',
+        exampleTranslation: '我每天记住十个新词。'
+      },
+      {
+        term: 'goal',
+        phonetic: '/ɡəʊl/',
+        meanings: ['n. 目标'],
+        example: 'My goal is twenty minutes a day.',
+        exampleTranslation: '我的目标是每天二十分钟。'
+      },
+      {
+        term: 'mistake',
+        phonetic: '/mɪˈsteɪk/',
+        meanings: ['n. 错误'],
+        example: 'Every mistake becomes a review card.',
+        exampleTranslation: '每个错误都会变成复习卡。'
+      },
+      {
+        term: 'plan',
+        phonetic: '/plæn/',
+        meanings: ['n. 计划', 'v. 计划'],
+        example: 'Her plan is simple and steady.',
+        exampleTranslation: '她的计划简单而稳定。'
+      },
+      {
+        term: 'library',
+        phonetic: '/ˈlaɪbrəri/',
+        meanings: ['n. 图书馆'],
+        example: 'She studies in the library on Sundays.',
+        exampleTranslation: '她周日去图书馆学习。'
       }
     ],
     phrases: [

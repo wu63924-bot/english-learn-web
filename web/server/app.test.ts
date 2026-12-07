@@ -169,11 +169,52 @@ describe('AI proxy', () => {
       };
       expect(response.status).toBe(200);
       expect(payload.meta).toEqual({ provider: 'mock', cached: false });
-      expect(payload.data.words).toHaveLength(5);
+      expect(payload.data.words).toHaveLength(20);
       expect(payload.data.grammarQuestions).toHaveLength(5);
       expect(payload.data.readingQuestions.map(question => question.kind)).toEqual(['choice', 'choice', 'choice', 'choice', 'choice']);
       expect(payload.data.reviewQuestions).toHaveLength(8);
       expect(payload.usage.inputTokens).toBe(0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('puts review words into the course and drops mastered words', async () => {
+    const app = await start();
+    try {
+      const response = await post(app.url, '/api/course/generate', {
+        number: 4,
+        topic: 'study habits',
+        level: 'B1',
+        reviewTerms: ['commute'],
+        excludeTerms: ['habit']
+      });
+      const payload = await response.json() as { data: { words: { term: string }[] } };
+      expect(response.status).toBe(200);
+      const terms = payload.data.words.map(word => word.term.toLowerCase());
+      // 复习词必须进课，已掌握的词必须剔除
+      expect(terms).toContain('commute');
+      expect(terms).not.toContain('habit');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('still generates a course when only mastered words are excluded', async () => {
+    const app = await start();
+    try {
+      const response = await post(app.url, '/api/course/generate', {
+        number: 5,
+        topic: 'study habits',
+        level: 'B1',
+        excludeTerms: ['habit', 'plan', 'notes', 'goal', 'review']
+      });
+      const payload = await response.json() as { data: { words: { term: string }[] } };
+      expect(response.status).toBe(200);
+      const terms = payload.data.words.map(word => word.term.toLowerCase());
+      // 没有复习词时也要能出课：剔除已掌握词后仍要够一节完整的词量
+      for (const term of ['habit', 'plan', 'notes', 'goal', 'review']) expect(terms).not.toContain(term);
+      expect(terms.length).toBeGreaterThanOrEqual(10);
     } finally {
       await app.close();
     }

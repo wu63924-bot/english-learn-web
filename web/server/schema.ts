@@ -14,6 +14,14 @@ import type {
   TutorRequest
 } from './provider.ts';
 import type { ChoiceQuestion, PhraseItem, Question, WordItem } from '../src/types/domain.ts';
+import {
+  COURSE_COUNTS,
+  isChineseToEnglishPrompt,
+  isGradeVariant,
+  normalizeSpecText,
+  validateCourseDraft,
+  type SpecWord
+} from './teachingSpec.ts';
 
 const LIMITS = {
   title: 120,
@@ -78,7 +86,18 @@ export function parseGenerateRequest(value: unknown): GenerateCourseRequest {
   if (focus) request.focus = focus;
   if (level) request.level = level;
   if (goal) request.goal = goal;
+  const reviewTerms = termList(body.reviewTerms, COURSE_COUNTS.reviewTermsMax, 'reviewTerms');
+  const excludeTerms = termList(body.excludeTerms, COURSE_COUNTS.excludeTermsMax, 'excludeTerms');
+  if (reviewTerms.length) request.reviewTerms = reviewTerms;
+  if (excludeTerms.length) request.excludeTerms = excludeTerms;
   return request;
+}
+
+/** 词表字段：截到上限，空值忽略；不因为词表偏长就整单失败。 */
+function termList(value: unknown, max: number, field: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) fail(`${field} 必须是数组`);
+  return value.slice(0, max).map(item => text(item, field, 40, true));
 }
 
 export function parseGradeRequest(value: unknown): GradeRequest {
@@ -94,6 +113,12 @@ export function parseGradeRequest(value: unknown): GradeRequest {
     const points = body.keyPoints.map(point => text(point, 'keyPoints', 60, true));
     if (points.length) request.keyPoints = points;
   }
+  if (body.variant !== undefined) {
+    if (!isGradeVariant(body.variant)) fail('variant 必须是 correct / en-zh / zh-en');
+    request.variant = body.variant;
+  }
+  const focus = optionalText(body.focus, 200, true);
+  if (focus) request.focus = focus;
   return request;
 }
 
@@ -120,12 +145,16 @@ export function parsePlanRequest(value: unknown): PlanRequest {
   const learned = Array.isArray(body.learned)
     ? body.learned.slice(0, 60).map(item => text(item, '已学主题', 80, true))
     : [];
+  const syllabus = Array.isArray(body.syllabus)
+    ? body.syllabus.slice(0, 20).map(item => text(item, '语法大纲', 80, true))
+    : [];
   return {
     startNumber: integer(body.startNumber, 1, 999, 'startNumber'),
     startLevel: planLevel(body.startLevel),
     targetLevel: planLevel(body.targetLevel),
     count: PLAN_COUNT,
-    learned
+    learned,
+    ...(syllabus.length ? { syllabus } : {})
   };
 }
 
@@ -208,16 +237,43 @@ function rawQuestion(value: unknown, prefix: string, allowTranslate: boolean): Q
   return badOutput();
 }
 
+export interface CourseNormalizeOptions {
+  /** 本课必须复习的词 */
+  reviewTerms?: string[];
+  /** 已掌握、不该再当新词教的词，命中后直接从课程里剔除 */
+  excludeTerms?: string[];
+}
+
 /** Validates the model output and replaces all ids with deterministic ones. */
-export function normalizeCourse(value: unknown, prefix: string): GeneratedCourse {
+export function normalizeCourse(value: unknown, prefix: string, options: CourseNormalizeOptions = {}): GeneratedCourse {
   if (!value || typeof value !== 'object') badOutput();
   const raw = value as Partial<RawCourse>;
 
+  // 教学口径的强制要求与提示词共用 teachingSpec 的定义，避免提示词说一套、校验做一套。
+  const draftProblem = validateCourseDraft({
+    words: Array.isArray(raw.words) ? (raw.words as unknown as SpecWord[]) : undefined,
+    phrases: raw.phrases,
+    grammarSections: raw.grammarSections,
+    grammarQuestions: raw.grammarQuestions,
+    readingQuestions: raw.readingQuestions,
+    reviewQuestions: raw.reviewQuestions,
+    knowledgeLabels: raw.knowledgeLabels,
+    passage: raw.passage,
+    reviewTerms: options.reviewTerms
+  });
+  if (draftProblem) throw new ApiError('AI_BAD_RESPONSE', `AI 课程不符合教学要求：${draftProblem}`);
+
+  // 已经掌握的词不重复教：命中就剔除，而不是整节课作废（重试更贵，且教学损失可接受）。
+  const excluded = new Set((options.excludeTerms ?? []).map(normalizeSpecText).filter(Boolean));
+  const rawWords = (Array.isArray(raw.words) ? raw.words : []).filter(word =>
+    !excluded.size || !excluded.has(normalizeSpecText(word?.term ?? '')));
   const words: WordItem[] = [];
-  if (!Array.isArray(raw.words) || raw.words.length < 3 || raw.words.length > LIMITS.words) badOutput();
-  raw.words.forEach((word, index) => {
+  if (rawWords.length < COURSE_COUNTS.wordsMin || rawWords.length > LIMITS.words) {
+    throw new ApiError('AI_BAD_RESPONSE', `AI 课程的单词数量不合适（可用 ${rawWords.length} 个，至少 ${COURSE_COUNTS.wordsMin} 个）`);
+  }
+  rawWords.forEach((word, index) => {
     if (!word || typeof word !== 'object') badOutput();
-    const item = word as Record<string, unknown>;
+    const item = word as unknown as Record<string, unknown>;
     if (!Array.isArray(item.meanings) || item.meanings.length < 1 || item.meanings.length > 4) badOutput();
     const examplePhrases = Array.isArray(item.examplePhrases)
       ? item.examplePhrases.slice(0, 3).map(entry => {
@@ -229,8 +285,8 @@ export function normalizeCourse(value: unknown, prefix: string): GeneratedCourse
     words.push({
       id: `${prefix}-w${index + 1}`,
       term: text(item.term, '单词', 40, false),
-      phonetic: optionalText(item.phonetic, 60, false),
-      meanings: item.meanings.map(meaning => text(meaning, '释义', 80, false)),
+      phonetic: text(item.phonetic, '音标', 60, false),
+      meanings: (item.meanings as unknown[]).map(meaning => text(meaning, '释义', 80, false)),
       example: text(item.example, '例句', 300, false),
       exampleTranslation: text(item.exampleTranslation, '例句翻译', 300, false),
       ...(examplePhrases && examplePhrases.length ? { examplePhrases } : {})
@@ -318,7 +374,7 @@ export function normalizeCourse(value: unknown, prefix: string): GeneratedCourse
   const corrections = reviewQuestions.filter(question => question.kind === 'translate' && question.variant === 'correct');
   if (corrections.length !== 3) badOutput();
   const chineseToEnglish = reviewQuestions.filter(question =>
-    question.kind === 'translate' && question.variant !== 'correct' && question.prompt.includes('译成英文'));
+    question.kind === 'translate' && question.variant !== 'correct' && isChineseToEnglishPrompt(question.prompt));
   if (chineseToEnglish.length !== 3) badOutput();
   const knowledgeLabels = raw.knowledgeLabels.map(label => text(label, '知识点', 80, false));
   for (const question of [...grammarQuestions, ...readingQuestions, ...reviewQuestions]) {
@@ -347,7 +403,8 @@ export function normalizeGrade(value: unknown): GradeResult {
   if (!value || typeof value !== 'object') badOutput();
   const record = value as Record<string, unknown>;
   const status = record.status;
-  if (status !== 'correct' && status !== 'partial' && status !== 'uncertain') badOutput();
+  // 四档状态：错误与「无法判断」必须分开，前者记错题，后者不推进知识点。
+  if (status !== 'correct' && status !== 'partial' && status !== 'incorrect' && status !== 'uncertain') badOutput();
   return { status, feedback: text(record.feedback, '批改说明', LIMITS.feedback, false) };
 }
 

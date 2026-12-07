@@ -1,4 +1,11 @@
 import type { DrillRequest, GenerateCourseRequest, GradeRequest, PlanRequest, TutorRequest } from './provider.ts';
+import {
+  GRADE_RUBRIC,
+  GRADE_VARIANT_LABELS,
+  gradeRubricLines,
+  renderCourseRules,
+  type GradeVariant
+} from './teachingSpec.ts';
 
 export interface ChatMessage {
   role: 'system' | 'user';
@@ -42,32 +49,30 @@ const COURSE_SCHEMA = `{
 }`;
 
 export function courseMessages(request: GenerateCourseRequest): ChatMessage[] {
+  const review = request.reviewTerms?.length
+    ? `本课要从这些「必须复习的词」里取前几个放进 words（给完整音标、词性与例句），再把剩余名额留给新词：${request.reviewTerms.join('、')}。`
+    : '';
+  const exclude = request.excludeTerms?.length
+    ? `这些词学生已经掌握，不要再当作本课新词：${request.excludeTerms.slice(0, 60).join('、')}。`
+    : '';
   const lines = [
     `请设计第 ${request.number} 节英语课，主题：${request.topic}。`,
     request.level ? `难度：${request.level}。` : '难度：A2-B1。',
     request.goal ? `学习目标：${request.goal}。` : '',
     request.focus ? `需要侧重：${request.focus}。` : '',
+    review,
+    exclude,
     '',
-    '硬性要求：',
-    '- words 恰好 20 个，不重复，音标用国际音标并带斜杠，例句难度与等级匹配；优先四级核心词；',
-    '- 每个词的例句里如果有常用搭配（如 be invited to / look forward to），给 0-2 条 examplePhrases：英文短语 + 中文释义；没有就省略，不要硬凑；',
-    '- phrases 恰好 5 条：从本课单词出发的常用搭配（如 enjoy reading / be good at doing），每条给英文和中文，不要与单词例句重复；',
-    '- grammarSections 2 段：每段必须有 rule（一句话规则，≤24 字，说清怎么做）、pattern（结构公式，用 + 连接成分，如「主语 + have/has + 过去分词」）、trap（一条典型错误：wrong 错句、right 正确句、note ≤20 字说明错在哪）；signal 给出判断信号词（如 since / for / already），没有就省略；',
-    '- 每段 body 只写 2-4 句、60-140 字，讲为什么、例外或易混点，不要重复 rule 和 pattern；正文里出现的每个英文例句必须在括号里给中文；需要对比时附 Markdown 表格（最多 3 列、2-4 行）；',
-    '- 每段必须带 examples：2-4 条 { "en": 英文例句, "zh": 中文翻译 }，句子与正文对应，覆盖正面和反面用法；',
-    '- grammarQuestions 恰好 5 道单选题，每题 4 个选项，answerIndex 是正确选项下标（0-3）；每题必须带 section 字段（0 或 1），指向它考查的 grammarSections 下标；解析要点明用到哪条规则，不要只给答案；',
-    '- passage 120-180 词，配中文译文；readingQuestions 恰好 5 道选择题（不要翻译题）；',
-    '- passageGlossary 列出短文中所有超出本课 words、也不属于最基础 1000 词的单词或短语，8-15 个，优先名词、动词、形容词、副词；宁可多列，不要漏掉影响理解的词；每个给音标和中文释义；',
-    '- knowledgeLabels 3-5 条；',
-    '- reviewQuestions 恰好 8 道，顺序固定：前 3 道改错、接着 2 道英译汉、最后 3 道汉译英；',
-    '- 改错题用 {"kind":"translate","variant":"correct","prompt":"改正这个句子：<错误句>","instruction":"改写为正确的英文句子：考查 <语法点>","reference":"<正确句>","explanation":"<错因>","knowledge":n}；',
-    '- 英译汉/汉译英用 {"kind":"translate","prompt":"把这句话译成中文：<英文句>" 或 "把这句话译成英文：<中文句>","instruction":"<要求或注意点>","reference":"<参考译文>","keyPoints":["要点"],"knowledge":n}；',
-    '- 每道开放题都必须带 instruction（不超过 80 字）：改错题写清考查点，汉译英写“要求：使用 …”且不提供单词提示，英译汉可提示时态或难点；没有要提示的可以省略该字段，但改错题和汉译英必须写；',
-    '- 所有题目只有一个明确正确答案，解析说明原因，不要出现歧义或超出本课内容的题；',
-    '- 每道题带 "knowledge" 字段：它是 knowledgeLabels 的下标（0 开始），表示这道题考哪个知识点；',
+    ...renderCourseRules(),
+    '',
+    '格式要求：',
     '- 不要输出 id 字段，服务器会统一生成；',
     '- 所有字段扁平放在顶层，不要额外嵌套对象；',
-    '- 必须输出完整且可解析的 JSON：每个 { 和 [ 都要有对应的 } 和 ]，不要在末尾截断。',
+    '- 必须输出完整且可解析的 JSON：每个 { 和 [ 都要有对应的 } 和 ]，不要在末尾截断；',
+    '- 改错题用 {"kind":"translate","variant":"correct","prompt":"改正这个句子：<错误句>","instruction":"改写为正确的英文句子：考查 <语法点>","reference":"<正确句>","explanation":"<错因>","knowledge":n}；',
+    '- 英译汉/汉译英用 {"kind":"translate","prompt":"把这句话译成中文：<英文句>" 或 "把这句话译成英文：<中文句>","instruction":"<要求或注意点>","reference":"<参考译文>","keyPoints":["要点"],"knowledge":n}；',
+    '- 每道开放题都要带 instruction（不超过 80 字）：改错题写清考查的规则，汉译英写「要求：使用 …」且不要给出英文单词提示；',
+    '- 每道题带 "knowledge"：它是 knowledgeLabels 的下标（0 开始）；单选题还要带 answerIndex（正确选项下标 0-3）与 section（grammarSections 下标）；',
     '',
     '输出 JSON 结构：',
     COURSE_SCHEMA
@@ -79,22 +84,29 @@ export function courseMessages(request: GenerateCourseRequest): ChatMessage[] {
 }
 
 export function gradeMessages(request: GradeRequest): ChatMessage[] {
+  const variant: GradeVariant = request.variant ?? 'en-zh';
+  const rubric = GRADE_RUBRIC[variant];
   const points = request.keyPoints?.length ? `\n参考要点：${request.keyPoints.join('；')}` : '';
+  const focus = request.focus ? `\n本题要求或考查点：${request.focus}` : '';
   return [
     { role: 'system', content: SYSTEM },
     {
       role: 'user',
       content: [
-        '请批改一道英语翻译题，判断学生译文与参考译文是否表达一致。',
+        `请批改一道${GRADE_VARIANT_LABELS[variant]}的答案。${rubric.intro}`,
         `题目：${request.prompt}`,
-        `参考译文：${request.reference}${points}`,
-        `学生译文：${request.answer}`,
+        `参考译文：${request.reference}${points}${focus}`,
+        `学生答案：${request.answer}`,
         '',
-        '判定标准：',
-        '- correct：意思与参考译文一致或等价，允许不同的合理表达；',
-        '- partial：覆盖主要意思，但有明显漏译或误译；',
-        '- uncertain：语义模糊、无法可靠判断，或学生答案过短无法评估。',
-        '只输出 JSON：{"status":"correct|partial|uncertain","feedback":"中文说明，不超过 120 字"}'
+        '判定标准（只能选一个）：',
+        ...gradeRubricLines(variant),
+        '',
+        '通用要求：',
+        '- 允许语义等价的替代表达，不要因为用词与参考不同就判错；',
+        '- 忽略大小写、标点与拼写小错，但要在反馈里点出来；',
+        '- 参考要点用来判断覆盖情况，不是逐条硬匹配；',
+        '- feedback 用中文：先给结论，再指出最关键的一处问题或亮点，不超过 120 字。',
+        '只输出 JSON：{"status":"correct|partial|incorrect|uncertain","feedback":"中文说明，不超过 120 字"}'
       ].join('\n')
     }
   ];
@@ -120,6 +132,7 @@ const LEVEL_LABELS: Record<PlanRequest['startLevel'], string> = {
 };
 
 export function planMessages(request: PlanRequest): ChatMessage[] {
+  const syllabus = request.syllabus ?? [];
   const lines = [
     `请为一名英语学习者规划 ${request.count} 节课，从第 ${request.startNumber} 课开始。`,
     `当前等级：${LEVEL_LABELS[request.startLevel]}；目标等级：${LEVEL_LABELS[request.targetLevel]}。`,
@@ -131,6 +144,10 @@ export function planMessages(request: PlanRequest): ChatMessage[] {
     '- 主题和语法点不要与已学内容重复；',
     '- level 用 CEFR 表示，随进度从当前等级逐步升到目标等级；',
     '- 只输出 JSON 对象，不要 Markdown 代码块，不要解释文字。',
+    syllabus.length
+      ? `- 语法点顺序已由本地大纲定好，请按顺序使用：第 1 课用「${syllabus[0]}」，第 2 课用第 2 个，依次往下；grammar 字段原样照抄清单里的名称，不要自己另挑语法点。主题与情境由你设计，但要能自然承载该语法点。`
+      : '',
+    syllabus.length ? `待学语法清单：${syllabus.join('；')}。` : '',
     '',
     '输出结构：',
     PLAN_SCHEMA
