@@ -1,6 +1,6 @@
 # 架构
 
-状态：**设计稿**。除标注“FitFlow 已实证”的部分外，本项目代码尚未创建。
+状态：**与代码同步**。技术选型、数据模型、批改与 AI、PWA、备份、部署均已实现；每节的“已实现 / 实机待验收”标注为准确状态，未验证项见 `PROGRESS.md`。
 
 ## 1. 技术选型
 
@@ -129,3 +129,21 @@ settings       id='app', aiBudget, appVersion, historyImportedAt, aiAccessToken,
 | 课程包含错误内容 | 学错 | 示例课程人工核对；真实课程可标注、可修正 |
 | 跨天课程与时长口径 | 统计错误 | 固定“开始日归属 + 分日时长”规则并有测试 |
 | 单文件 CSS 膨胀 | 维护成本 | 首版沿用，超过约 1500 行再拆分 |
+
+## 10. 数据一致性与事务边界（2026-12-07）
+
+外部审查指出多处“读改写分散、跨表写入不成事务”的问题，第一批修复后确立以下边界，后续改动需遵守：
+
+- **一次用户可见的业务操作 = 一个 Dexie 事务。** 跨表写入不再由组件串起多次独立提交。
+- **仓储层的组合函数**（不在组件里）：
+  - `updateSettings(mutator)`：设置单例（`id='app'`）的唯一写入口。事务内读最新行 → 由 mutator 合并 → 写回；口令、自动朗读、单词会话、模块位置、学习计划、错题计划都走它。允许在已有事务内调用（Dexie 子事务，表范围必须 ⊆ 外层）。
+  - `rateWordStep()` / `undoWordStep()`：单词评级与回退。`db.transaction('rw', [db.wordReviews, db.settings])` 内读前态 → 计算会话（复用 `services/wordSession.ts` 纯函数）→ 写单词记录 → 写会话队列。`SessionUndo.review` 是点击前一刻的真实记录，`SessionUndo.term` 记录词形供回退定位。
+  - `completeModuleFlow()`：模块完成。`db.transaction('rw', [db.courseModules, db.courses, db.settings, db.studyDays])` 内依次写模块状态、学习日计数、课程完成、学习路线回写；`completeCourse()` 返回“本次是否真的完成”，用于防止重复计数；是否已 graded 以数据库记录为准。
+  - `restoreBackup()`：清库、写入 13 张表与单词记录迁移在同一个事务内完成。
+  - `services/aiQueue.ts` 的离线批改提交段：`saveAiGrade` + `recordKnowledgeAttempt` + 清理队列同一事务，网络请求始终在事务外。
+- **设置写入的调用方**：`settingsRepository` 的所有 setter、`saveModulePosition()`、`savePlan()`、`getOrCreateDrillPlan()`、`pinCourse()`。需要读其它表才能算出结果的操作，先在事务外算好，再在 mutator 里确认没有被并发改过（见 `getOrCreateDrillPlan`）。
+- **复习一轮结束**：`ReviewPage.finishWordSession()` 清掉当天的 `review:<dateKey>` 会话，下一轮从头开始；刷新不清，完成页与回退仍保留。
+- **备份放宽的一处**：`parseBackup` 对进行中的单词会话采用「校验不过就丢弃」，因为会话只是当日调度状态；其余嵌套字段仍按严格校验拒绝。
+- **纯函数保持纯**：`wordSession.ts`、`wordReviewRules.ts`、`reviewRules.ts`、`utils/*` 不碰数据库，规则可单测。
+- **禁止**：事务回调内 await 网络请求或计时器（Dexie 事务会失活）；用组件 state 判定“是否需要写入”。
+- **兼容性**：第一批修复不改 DB schema（仍为 v5）、不改备份版本（仍为 5），存量数据与 v1–v5 备份无需迁移。
