@@ -1,8 +1,8 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../db/db';
 import { initializeDatabase, seedSampleCourses } from '../db/seed';
-import { getCourseModules, getCurrentCourse, listCourses, pinCourse, startCourse, updateModuleStatus, completeCourse } from './courseRepository';
+import { completeCourse, completeModuleFlow, getCourseModules, getCurrentCourse, listCourses, pinCourse, startCourse, updateModuleStatus } from './courseRepository';
 import { todayKey } from '../utils/date';
 
 describe('course repository', () => {
@@ -111,5 +111,74 @@ describe('course repository', () => {
     const current = await getCurrentCourse();
     expect(current?.id).toBe('sample-1');
     expect(current?.startedDate).toBe('2026-01-01');
+  });
+});
+
+describe('module completion flow', () => {
+  beforeEach(async () => {
+    await db.delete();
+    await initializeDatabase();
+  });
+
+  it('reports whether a course was really completed', async () => {
+    expect(await completeCourse('sample-1')).toBe(true);
+    expect(await completeCourse('sample-1')).toBe(false);
+    expect(await completeCourse('missing')).toBe(false);
+  });
+
+  it('writes module status, study day, course completion and the plan in one go', async () => {
+    await startCourse('sample-1');
+    await pinCourse('sample-1');
+    await db.settings.update('app', {
+      learningPlan: {
+        startLevel: 'cet4',
+        targetLevel: 'cet6',
+        units: [{ number: 1, topic: '日常', grammar: '一般现在时', vocabulary: '作息', goal: '能描述一天', status: 'generated', courseId: 'sample-1' }],
+        updatedAt: Date.now()
+      }
+    });
+
+    for (const kind of ['word', 'grammar', 'reading', 'review']) {
+      expect(await completeModuleFlow(`sample-1-${kind}`)).toBe(true);
+    }
+
+    expect((await db.courses.get('sample-1'))?.status).toBe('completed');
+    const day = await db.studyDays.get(todayKey());
+    expect(day?.modulesCompleted).toBe(4);
+    expect(day?.coursesCompleted).toBe(1);
+    expect((await db.settings.get('app'))?.currentCourseId).toBeUndefined();
+    expect((await db.settings.get('app'))?.learningPlan?.units[0].status).toBe('done');
+  });
+
+  it('does not count the same module or course twice', async () => {
+    await startCourse('sample-1');
+    for (const kind of ['word', 'grammar', 'reading', 'review']) {
+      await completeModuleFlow(`sample-1-${kind}`);
+    }
+    for (const kind of ['word', 'grammar', 'reading', 'review']) {
+      await completeModuleFlow(`sample-1-${kind}`);
+    }
+    const day = await db.studyDays.get(todayKey());
+    expect(day?.modulesCompleted).toBe(4);
+    expect(day?.coursesCompleted).toBe(1);
+  });
+
+  it('rolls the whole module completion back when a later write fails', async () => {
+    await startCourse('sample-1');
+    // 学习日写入失败时，同一个事务里的模块状态也必须回滚。
+    const spy = vi.spyOn(db.studyDays, 'put').mockRejectedValueOnce(new Error('boom'));
+    await expect(completeModuleFlow('sample-1-review')).rejects.toThrow('boom');
+    spy.mockRestore();
+    expect((await db.courseModules.get('sample-1-review'))?.status).not.toBe('graded');
+    expect(await db.studyDays.get(todayKey())).toBeUndefined();
+  });
+
+  it('keeps the course open until every module is graded', async () => {
+    await startCourse('sample-1');
+    await completeModuleFlow('sample-1-word');
+    expect((await db.courses.get('sample-1'))?.status).toBe('in_progress');
+    const day = await db.studyDays.get(todayKey());
+    expect(day?.modulesCompleted).toBe(1);
+    expect(day?.coursesCompleted).toBe(0);
   });
 });

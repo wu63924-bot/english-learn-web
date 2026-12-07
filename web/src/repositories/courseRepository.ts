@@ -2,6 +2,8 @@ import { db } from '../db/db';
 import type { Course, CourseModule, ModuleKind, ModuleStatus, PhraseItem } from '../types/domain';
 import { todayKey } from '../utils/date';
 import { markUnitDoneByCourse } from './planRepository';
+import { addCompletedCourse, addStudySeconds } from './studyRepository';
+import { updateSettings } from './settingsRepository';
 
 /** 取若干单词模块的短语表，用于复习卡片给例句做搭配注释。 */
 export async function listModulePhrases(moduleIds: string[]): Promise<Record<string, PhraseItem[]>> {
@@ -41,17 +43,15 @@ export async function updateModuleStatus(moduleId: string, status: ModuleStatus)
   await db.courseModules.update(moduleId, { status });
 }
 
+/** 把某节课设为当前课程；首页优先显示它。 */
+export async function pinCourse(courseId: string): Promise<void> {
+  await updateSettings(settings => ({ ...settings, currentCourseId: courseId }));
+}
+
 /**
  * The course shown on the home page: an unfinished started course wins,
  * otherwise the lowest-numbered unstarted AI lesson, then the lowest-numbered course.
  */
-/** 把某节课设为当前课程；首页优先显示它。 */
-export async function pinCourse(courseId: string): Promise<void> {
-  const settings = await db.settings.get('app');
-  if (!settings) return;
-  await db.settings.put({ ...settings, currentCourseId: courseId, updatedAt: Date.now() });
-}
-
 export async function getCurrentCourse(): Promise<Course | undefined> {
   const settings = await db.settings.get('app');
   if (settings?.currentCourseId) {
@@ -70,7 +70,11 @@ export async function getCurrentCourse(): Promise<Course | undefined> {
   return nextAi ?? unstarted[0];
 }
 
-export async function completeCourse(id: string): Promise<void> {
+/**
+ * 标记课程完成。
+ * 返回本次调用是否真的完成了课程：已完成过的课程返回 false，调用方据此避免重复计数。
+ */
+export async function completeCourse(id: string): Promise<boolean> {
   let completed = false;
   await db.transaction('rw', [db.courses, db.settings], async () => {
     const course = await db.courses.get(id);
@@ -90,8 +94,33 @@ export async function completeCourse(id: string): Promise<void> {
   });
   // Only a real course completion may mark the planned unit as learned.
   if (completed) await markUnitDoneByCourse(id);
+  return completed;
 }
 
+/**
+ * 完成一个模块的原子写入：模块状态、学习日计数、课程完成、学习路线回写。
+ *
+ * 全部放在同一个事务里，任一步失败整体回滚；模块是否已 graded 以数据库里的真实状态为准，
+ * 因此重复点击或从其它标签页重复提交都不会重复计数。
+ */
+export async function completeModuleFlow(moduleId: string): Promise<boolean> {
+  return db.transaction(
+    'rw',
+    [db.courseModules, db.courses, db.settings, db.studyDays],
+    async () => {
+      const module = await db.courseModules.get(moduleId);
+      if (!module) return false;
+      const wasGraded = module.status === 'graded';
+      await updateModuleStatus(moduleId, 'graded');
+      if (!wasGraded) await addStudySeconds(0, 1);
+      const modules = await getCourseModules(module.courseId);
+      if (modules.every(item => item.status === 'graded')) {
+        if (await completeCourse(module.courseId)) await addCompletedCourse();
+      }
+      return true;
+    }
+  );
+}
 export async function startCourse(id: string): Promise<Course | undefined> {
   return db.transaction('rw', db.courses, async () => {
     const course = await db.courses.get(id);
