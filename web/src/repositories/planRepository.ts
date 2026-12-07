@@ -2,6 +2,7 @@ import { db } from '../db/db';
 import type { LearningPlan, LevelKey, PlanUnit } from '../types/domain';
 import type { PlanUnitResult } from '../services/aiClient';
 import { updateSettings } from './settingsRepository';
+import { alignPlanUnits, pendingSyllabusPoints } from '../services/syllabus';
 
 export const LEVEL_LABELS: Record<LevelKey, string> = {
   junior: '初中',
@@ -30,6 +31,9 @@ async function savePlan(plan: LearningPlan): Promise<void> {
   }));
 }
 
+/** 对齐时参考的大纲点数量：够大以保留模型合理的自选顺序，只纠正完全不匹配的语法点。 */
+const PLAN_ALIGN_POOL = 40;
+
 export async function createPlan(input: {
   startLevel: LevelKey;
   targetLevel: LevelKey;
@@ -37,9 +41,14 @@ export async function createPlan(input: {
   units: PlanUnitResult[];
   keep?: PlanUnit[];
 }): Promise<LearningPlan> {
+  // 先按大纲对齐语法点顺序，再入库，保证路线不漏点、不重复。
+  const aligned = alignPlanUnits(
+    input.units,
+    pendingSyllabusPoints((input.keep ?? []).map(unit => unit.grammar), PLAN_ALIGN_POOL)
+  ).units;
   const units: PlanUnit[] = [
     ...(input.keep ?? []),
-    ...input.units.map((unit, index) => ({
+    ...aligned.map((unit, index) => ({
       number: input.startNumber + index,
       topic: unit.topic,
       grammar: unit.grammar,
@@ -61,11 +70,13 @@ export async function createPlan(input: {
 
 /** 追加一批后续课程；始终接在已有规划的最大课号之后，避免编号穿插。 */
 export async function appendPlanUnits(plan: LearningPlan, startNumber: number, units: PlanUnitResult[]): Promise<LearningPlan> {
+  // 语法点对齐本地大纲：名称不规范就用大纲名称替换，用完为止，不另造语法点。
+  const aligned = alignPlanUnits(units, pendingSyllabusPoints(plan.units.map(unit => unit.grammar), PLAN_ALIGN_POOL)).units;
   const numbers = new Set(plan.units.map(unit => unit.number));
   const planMax = plan.units.length ? Math.max(...plan.units.map(unit => unit.number)) + 1 : 1;
   let number = Math.max(startNumber, planMax);
   const added: PlanUnit[] = [];
-  for (const unit of units) {
+  for (const unit of aligned) {
     while (numbers.has(number)) number += 1;
     numbers.add(number);
     added.push({

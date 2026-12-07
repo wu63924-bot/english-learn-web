@@ -17,18 +17,20 @@ describe('next course input', () => {
       units: [{ topic: '条件句', grammar: '主将从现', vocabulary: '时间与条件', goal: '说清条件', level: 'B1' }]
     });
     const input = await nextCourseInput();
-    expect(input).toMatchObject({ number: 33, topic: '条件句', grammar: '主将从现', vocabulary: '时间与条件' });
+    // 语法点会被对齐到本地大纲的规范名称
+    expect(input).toMatchObject({ number: 33, topic: '条件句', grammar: '条件状语从句 if 与主将从现', vocabulary: '时间与条件' });
 
     const focus = courseFocus(input, ['一般现在时']);
-    expect(focus).toContain('本课语法点：主将从现');
+    expect(focus).toContain('本课语法点：条件状语从句 if 与主将从现');
     expect(focus).toContain('词汇方向：时间与条件');
     expect(focus).toContain('需侧重：一般现在时');
   });
 
-  it('falls back to the preset topic without a learning plan', async () => {
+  it('falls back to the syllabus grammar without a learning plan', async () => {
     const input = await nextCourseInput();
-    expect(input.grammar).toBeUndefined();
-    expect(courseFocus(input)).toBeUndefined();
+    // 没有学习路线时，语法点来自本地大纲，而不是让模型自由发挥。
+    expect(input.grammar).toBeTruthy();
+    expect(courseFocus(input)).toContain('本课语法点：');
   });
 
   it('keeps the focus hint within the server limit', () => {

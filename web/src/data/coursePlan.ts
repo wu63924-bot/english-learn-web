@@ -1,17 +1,22 @@
+import { matchSyllabusPoint, syllabusPointForNumber } from '../services/syllabus';
+
 export interface CoursePreset {
   topic: string;
   level: string;
   goal?: string;
+  /** 本课语法点，来自本地大纲；用于保证无路线时也循序渐进 */
+  grammar: string;
 }
 
-const PRESETS: Record<number, CoursePreset> = {
+/** 早期手写的几课预设：主题与情境固定，语法点交给大纲匹配。 */
+const PRESETS: Record<number, Omit<CoursePreset, 'grammar'>> = {
   21: {
     topic: '第三周综合测试：复习情态动词、比较级、there be、并列句、when/if',
     level: 'A2-B1',
     goal: '检查第三周语法掌握情况，找出仍需巩固的点'
   },
   22: {
-    topic: '动词不定式：want/need/hope/decide/plan/learn/practise/remember/forget/improve + 10个高频词',
+    topic: '动词不定式：want/need/hope/decide/plan/learn/practise/remember/forget + 10个高频词',
     level: 'A2-B1',
     goal: '掌握 want/need/hope/decide/plan 等动词后接 to do 的结构'
   },
@@ -51,15 +56,24 @@ const PRESETS: Record<number, CoursePreset> = {
     goal: '练习四级阅读中的主旨题和细节题'
   },
   30: {
-    topic: '四级写作基础：观点、结构与常用连接',
+    topic: '四级语法：长难句与从句综合',
     level: 'B1',
-    goal: '写出结构清晰的三段式短文'
+    goal: '在长句里认出从句与非谓语，读懂四级文章的主干'
   }
 };
 
+/**
+ * 第 number 课的预设：先看手写预设，否则按课号顺序取本地语法大纲。
+ * 这样即使没有学习路线，课程也不会由模型自由发散，而是按大纲递进。
+ */
 export function coursePreset(number: number): CoursePreset {
-  return PRESETS[number] ?? {
-    topic: `第 ${number} 课：综合复习与四级基础`,
-    level: 'B1'
+  const preset = PRESETS[number];
+  const point = matchSyllabusPoint(preset?.topic) ?? syllabusPointForNumber(number);
+  if (preset) return { ...preset, grammar: point.label };
+  return {
+    topic: `第 ${number} 课：${point.label}`,
+    level: point.cefr,
+    goal: `掌握${point.label}：${point.focus}`,
+    grammar: point.label
   };
 }
