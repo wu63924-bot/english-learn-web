@@ -75,7 +75,7 @@ settings       id='app', aiBudget, appVersion, historyImportedAt, aiAccessToken,
 - 实现为纯函数 `src/services/reviewRules.ts`，多日行为由单元测试固定。
 - 题目通过 `knowledgeIds` 关联知识点；知识点按规范化标签生成稳定 id（`kp-...`），历史导入、各课程与复习共用同一份记录，启动时合并旧课号 id。
 - 客观题：本地比对，纯函数，`utils/` 内实现，可单测。
-- 开放题：P1 显示“待批改”；P2 由代理批改，返回 `correct | partial | uncertain`，`uncertain` 显示“暂无法判断”。
+- 开放题：P1 显示“待批改”；P2 由代理批改，返回 `correct | partial | incorrect | uncertain`（`incorrect` 与 `uncertain` 分开：前者记错题，后者只显示“暂无法判断”）。判定标准按题型（改错 / 英译汉 / 汉译英）分别定义，见第 11 节。
 - 代理接口（已实现，默认 mock）：`POST /api/course/generate`、`POST /api/grade`、`POST /api/tutor`、`POST /api/drill`、`GET /health`。
 - 代理约束（已实现）：CORS 白名单（`ALLOWED_ORIGINS`，部署时必须加入实际站点来源）、个人访问口令（`AI_ACCESS_TOKEN`，请求带 `X-Access-Token`）、64KB 请求体上限、30s 超时、失败重试 1 次、每分钟限流、并发上限、结构化日志（不记录密钥与作答内容）、请求参数逐项限长。
 - 密钥只在后端进程环境变量；前端仅持有公开 API 地址。
@@ -89,7 +89,7 @@ settings       id='app', aiBudget, appVersion, historyImportedAt, aiAccessToken,
   - 默认关闭思考模式（`thinking: {"type":"disabled"}`），省钱且降低延迟；思考模式会忽略 `temperature`。
   - 官方未提供严格 JSON Schema 保证，因此服务端逐字段校验仍是唯一准入。
   - 实测：嵌套 schema 下模型会漏闭合括号，已改为扁平 schema；JSON 解析失败重试一次。
-  - 已用真实密钥验证：生成、批改、提问均成功；样本 token 与耗时见 `PROGRESS.md`。
+  - 2026-12-07 实测：本地 `.env` 的真实密钥调用 `/api/course/generate` 与 `/api/grade` 均返回 `AI_AUTH_ERROR`（0 token 消耗），需要在控制台轮换密钥后重测；mock 链路与全量自动化测试不受影响。
   - 课程 JSON 输出较长，`AI_MAX_OUTPUT_TOKENS` 默认 8000；`finish_reason=length` 视为失败。
 
 ## 6. PWA（已实现，实机待验收）
@@ -147,3 +147,16 @@ settings       id='app', aiBudget, appVersion, historyImportedAt, aiAccessToken,
 - **纯函数保持纯**：`wordSession.ts`、`wordReviewRules.ts`、`reviewRules.ts`、`utils/*` 不碰数据库，规则可单测。
 - **禁止**：事务回调内 await 网络请求或计时器（Dexie 事务会失活）；用组件 state 判定“是否需要写入”。
 - **兼容性**：第一批修复不改 DB schema（仍为 v5）、不改备份版本（仍为 5），存量数据与 v1–v5 备份无需迁移。
+
+## 11. 教学口径与生成/批改机制（2026-12-07，第二批）
+
+- **单一来源**：`web/server/teachingSpec.ts` 同时定义「强制要求（可校验）」与「弹性要求（只写提示词）」。`prompts.ts` 用 `renderCourseRules()` 生成硬性段落，`schema.ts` 的 `normalizeCourse()` 调 `validateCourseDraft()`。`server/teachingSpec.test.ts` 断言每条强制规则都出现在提示词里且有对应 `check`，防止两边再次漂移。
+- **强制 vs 弹性**：强制＝可客观判断（单词 term 去重、音标 `/…/`、释义词性前缀、例句含目标词、复习题 3 改错 + 3 汉译英、语法 2 段含 rule/pattern/trap、知识点 3-5 条、题目数量）；弹性＝数量目标与篇幅（词数目标 20、下限 10；phrases 约 5；passage 120-180 词）。校验只守下限，避免为凑数反复重试。
+- **语法大纲**：`src/data/grammarSyllabus.ts`（6 阶段、按难度排序、中文 label + 一句教学重点 + 匹配别名）是课程顺序的来源，`src/services/syllabus.ts` 提供匹配与对齐纯函数。三条路径：有学习路线时 `planMessages` 收到待学有序清单，模型只设计主题、`grammar` 原样照抄；`planRepository.createPlan/appendPlanUnits` 入库前 `alignPlanUnits()` 纠偏（能匹配就换成大纲规范名，匹配不上才补下一个待学点，清单用完保留原值，不重试）；没有路线时 `coursePreset(number)` 直接取大纲条目。
+- **词汇新/复习分工**：`src/services/vocabSelection.ts` 从 `wordReviews` 取「模糊或不认识且到期」的词（≤5）作 `reviewTerms`、取「已认识 / 已退休」的词（≤200）作 `excludeTerms`。提示词要求复习词进 words；`normalizeCourse()` 对 `excludeTerms` 做**确定性剔除**（已掌握的词直接移除，剩余不到 10 个才拒绝整节课），而不是让整节课失败重试。
+- **批改分型**：`GradeRequest.variant`（`correct` / `en-zh` / `zh-en`）+ `focus`（题目要求或考查点）。客户端 `deriveGradeVariant()` 从题目推导，旧课程与旧离线队列没有 variant 时同样按题干兜底。`GRADE_RUBRIC` 为三类题型各写四档判据，分界是「能否指出具体错误」与「语义是否等价」。`incorrect` 已加入 `schema.normalizeGrade`、`aiClient` 白名单与 `domain.GradeStatus`，这三处必须同步修改。
+- **状态处置**：`correct` → 知识点答对、清错题；`partial` / `incorrect` → 知识点答错 + 写入 `mistakes`（reason 区分）；`uncertain` → 不推进知识点、不记错题，可改答案后重批。`saveAiGrade()` 仍是唯一写入口，在线批改与离线重试共用。
+- **难度自适应**：`src/services/adaptation.ts` 纯函数（样本 <10 不动；正确率 ≥0.8 上调一档、<0.5 下调一档，A1–C1 clamp；每 5 课安排阶段复习），数据由 `src/repositories/performanceRepository.ts` 读 `grades`（`uncertain` 不计入分母）。结果以 `level` 与 `difficultyHint` 注入提示，不改生成接口语义，也不落数据库。
+- **质量评估集**：`src/data/qualityFixtures.ts`（单词质量样本、三类题型批改样本与替代表达、合格/不合格课程样本），断言分三层：结构（`normalizeCourse` / `normalizeGrade`）、内容正确性（音标、词性、例句、题型配比、大纲匹配）、教学适切性（四档 rubric 齐全、替代表达、阶段复习提示）。真实模型的教学效果仍需人工看样本，不用测试冒充。
+- **幂等键**：课程生成键并入 `focus` / `level` 哈希，避免自适应难度或复习课变化后命中旧缓存；批改键并入 `variant`。离线队列主键仍是 `courseId:moduleId:questionId`，与幂等键无关。
+- **兼容性**：不改 DB schema（v5）、不改备份版本（5）。新增字段全部可选（`PendingAiGrade.variant/focus`、`PlanRequest.syllabus`、`GenerateCourseRequest.reviewTerms/excludeTerms`），旧备份、旧课程、旧队列照旧可用；旧课程无 variant 时按题干推导批改类型。

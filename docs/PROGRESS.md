@@ -135,6 +135,13 @@
 - 数据一致性（第一批）：设置唯一写入口覆盖全部日常写入——访问口令、同步口令、自动朗读、单词会话、模块位置（`saveModulePosition`）、学习路线（`savePlan`）、错题练习计划（`getOrCreateDrillPlan`）与「设为当前课程」（`pinCourse`）都改为事务内合并，不再整行覆盖。
 - 数据一致性（第一批）：备份里的进行中单词会话改为「校验不通过就丢弃」（会话只是当日调度，丢一层比整份备份不能恢复更好），旧版本缺少 `total` / `startedAt` / `fuzzyUsed` 等字段的会话不会再导致 `parseBackup` 整包失败，设备同步恢复同样受益。
 - 数据一致性（第一批）：复习一轮走完点「返回复习」时清掉当天的复习会话，下次「开始复习」是新一轮；刷新仍停在完成页并保留回退。已被 `undoWordStep()` 取代的 `restoreWordReview()` / `removeWordReview()` 已删除，回退只保留一条写路径。
+- 教学质量（第二批）：`web/server/teachingSpec.ts` 统一「强制 / 弹性」教学口径——提示词由 `renderCourseRules()` 生成，`normalizeCourse()` 用同一份规则校验；单词强制英式音标（`/…/`）、词性前缀释义、例句必须用到目标词；重复词、题型配比、知识点条数逐条检查。
+- 教学质量（第二批）：本地语法大纲 `src/data/grammarSyllabus.ts`（6 阶段）+ `src/services/syllabus.ts` 纯函数。没有学习路线时按课号取大纲点；规划时把待学点按顺序交给模型，入库前 `alignPlanUnits()` 纠偏（挂在 `createPlan` / `appendPlanUnits`）。
+- 教学质量（第二批）：词汇分工 `src/services/vocabSelection.ts` + `wordReviewRepository.courseVocabularyPlan()`——到期的模糊词进本课复习（`reviewTerms`），已认识 / 已退休词不再当新词（`excludeTerms`，服务端确定性剔除）；设置页与今日页都传入。
+- 教学质量（第二批）：批改分四档（正确 / 部分正确 / 错误 / 无法判断），按改错、英译汉、汉译英三套 rubric（`GRADE_RUBRIC`）；客户端 `deriveGradeVariant()` 推导题型，离线队列保存 `variant/focus` 并为旧记录按题干兜底；`incorrect` 记错题并让知识点答错，`uncertain` 两者都不动。
+- 教学质量（第二批）：在线批改落地改为 `applyAiGrade()` 单事务（批改 + 知识点 + 错题），与离线队列口径一致。
+- 教学质量（第二批）：难度自适应 `src/services/adaptation.ts`（正确率 ≥0.8 上调、<0.5 下调、每 5 课阶段复习）+ `performanceRepository.readRecentPerformance()`，以 `level` / `difficultyHint` 注入生成提示；生成幂等键并入 focus/level/词表。
+- 教学质量（第二批）：固定质量评估集 `src/data/qualityFixtures.ts`（单词质量、三类题型批改与多种合理答案、合格 / 不合格课程样本），测试分结构、内容正确性、教学适切三层。
 
 ## 已验证
 
@@ -187,11 +194,18 @@
 - 浏览器实测（Chrome，dev 服务器）：四个路由可互相跳转，设置页返回键回到上一页。
 - 视口 390×844、768×1024、1440×900 下截图检查：内容列居中、无横向溢出、底栏三栏完整（单词模块在 390 与 768 单独检查）。
 - Git 仓库已初始化（`main` 分支），首次本地提交完成。
+- 2026-12-07 第二批：`npm test` 257 项通过（39 个文件），`npm run typecheck`、`npm run typecheck:api`、`npm run build` 退出码均为 0。
+- 2026-12-07 第二批：浏览器实测（生产构建 + `vite preview` + mock 代理，Playwright/Chrome 430×900）生成第 3 课 → 四个模块全部完成 → 课程标记完成 → `studyDays` 记录 4 个模块 / 1 节课；复习题批改后出现「暂无法判断」与「回答不对」两类状态；页面无 JS 错误。
+- 2026-12-07 第二批：真实密钥调用 `/api/course/generate`、`/api/grade` 返回 502 `AI_AUTH_ERROR`，`/health` 用量保持 0（未产生 token 消耗），因此真实模型链路本轮未验证。
 
 ## 未验证
 - 第一批事务修复只在 Chrome（Playwright，生产构建）验证；iOS Safari 与多标签页真实并发写入未验证。
 - Dexie 嵌套事务（外层事务内再开子事务）在 fake-indexeddb 与 Chrome 均通过，但未在 Safari/Firefox 上验证。
 - 备份恢复的界面「选择文件」路径仍未在浏览器实测（新增的嵌套校验由单测覆盖）。
+- 第二批新提示词与四档 rubric 未在真实 DeepSeek 上跑过（本地密钥返回 `AI_AUTH_ERROR`），实际判定准确率未知。
+- 词汇分工（复习词进课、已掌握词剔除）只在 mock 与单元测试验证，真实模型的遵守率未测。
+- 语法大纲对齐只验证了纯函数与 mock 路线，真实模型给出的 grammar 名称命中率未测。
+- 难度自适应阈值（0.8 / 0.5、样本 ≥10）是经验值，没有真实学习数据支撑。
 
 - 手机与 iPad 真机。
 - 已知限制：同一浏览器两个标签页同时做单词会话时，会话按 scope 整体替换（后写覆盖先写）；单人单设备使用下风险低，未处理。
@@ -233,6 +247,8 @@
 4. 发布第二个版本，验证“有新版本可用 → 更新并重载”。
 5. 轮换曾在对话中暴露的 DeepSeek 密钥，并更新 FC 环境变量（**需人工在 DeepSeek 控制台与 FC 完成，代码侧无法核实**；2026-12-07 已确认公网代理启用访问口令：`/health` 返回 `authRequired=true`，无口令请求返回 401）。
 6. 持久预算：需要选阿里云 OSS / Table Store / Redis 之一并创建资源，目前未做。
+7. 轮换 DeepSeek 密钥后，用 ≤5 次调用重跑第二批真实链路：1 次课程生成（检查音标/词性/例句与大纲点是否匹配）、3 次批改（改错、英译汉、汉译英各一，含一条「错误」与一条「无法判断」样本），记录 token 与人工判读结论。
+8. 用真实模型生成 2–3 课，人工核对「主题与语法点是否匹配」，据此决定 `PLAN_ALIGN_POOL` 与对齐策略是否需要收紧。
 
 ## 已知问题与风险
 
@@ -245,6 +261,10 @@
 - 部署到非 5173 端口或 HTTPS 域名时，必须在代理端把实际来源加入 `ALLOWED_ORIGINS`，否则 AI 调用会被 403 拒绝。
 - 旧课程没有题目映射，旧课作答仍不驱动复习。
 - 示例课程只在缺失时写入；已存在的示例不会随内容修订自动更新，需靠后续的清理／迁移手段。
+- 本地 `.env` 的 DeepSeek 密钥当前鉴权失败（`AI_AUTH_ERROR`），真实生成与批改不可用；轮换前只能走 mock。
+- 课程生成幂等键并入 focus/level/词表后，同一课号在词表变化时会重新计费一次（预期行为，但真实调用时要留意用量）。
+- `alignPlanUnits` 会把匹配不上的语法点替换成下一个待学点、主题保持模型原文，可能出现「主题与语法点不完全对应」；阶段复习课同样走这条路径。
+- 语法大纲只覆盖语法维度，词汇与阅读难度仍靠 `difficultyHint` 引导模型，没有独立校验。
 
 ## 验证记录
 
@@ -299,3 +319,7 @@
 | 2026-12-07 | 事务边界浏览器实测 | 生产构建 + `vite preview` + Playwright/Chrome（390×844） | 通过：复习会话评分后刷新再进入仍为「本轮 0/10 还剩 10」且可回退；一轮走完点「返回复习」后 `wordSessions` 归零；单词模块学完刷新停在本轮过完了；同一模块重复完成两次 `modulesCompleted` 保持 1；页面无 JS 错误 |
 | 2026-12-07 | 公网代理鉴权核查 | `GET /health`、未带口令 `POST /api/grade` | `authRequired=true`；无口令返回 401 |
 | 2026-12-07 | 独立审查（reviewer） | 只读审查改动与测试 | 有条件通过；已处理「备份会话整包拒绝」与「同日第二轮继承旧进度」，并整理测试结构，最终全量重跑通过 |
+| 2026-12-07 | 第二批教学机制（自动化） | `npm test`、`npm run typecheck`、`npm run typecheck:api`、`npm run build` | 全部通过（39 文件 257 项；构建只剩 chunk 体积告警） |
+| 2026-12-07 | 第二批浏览器实测 | 生产构建 + `vite preview` + mock 代理（Playwright/Chrome 430×900） | 生成第 3 课（大纲点「人称代词与物主代词」）→ 四模块完成 → 课程完成；`studyDays` 4 模块 / 1 课程；批改出现「暂无法判断」「回答不对」；页面无 JS 错误 |
+| 2026-12-07 | 第二批真实模型尝试 | `POST /api/course/generate`、`POST /api/grade`（本地 `.env` 真实密钥） | 均 502 `AI_AUTH_ERROR`，0 token；真实链路未验证，已记入待办第 7 条 |
+| 2026-12-07 | 第二批独立审查 | reviewer 只读审查 | 不通过（1 阻塞 + 3 应修）；已修复 mock 词量、今日页词表、生成幂等键、在线批改事务，并补 2 个回归测试后全量重跑通过 |
