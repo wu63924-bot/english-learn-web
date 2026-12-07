@@ -86,7 +86,7 @@ export function createApiServer(config: ApiConfig, deps: ApiDeps) {
 
       if (req.method === 'OPTIONS') {
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-Access-Token, X-Sync-Token');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-Access-Token, X-Sync-Token, X-Expected-Updated-At');
         res.setHeader('Access-Control-Max-Age', '600');
         status = 204;
         code = 'PREFLIGHT';
@@ -118,8 +118,18 @@ export function createApiServer(config: ApiConfig, deps: ApiDeps) {
           res.setHeader('Allow', 'GET, POST, OPTIONS');
           throw new ApiError('METHOD_NOT_ALLOWED', '只支持 GET 或 POST');
         }
+        if (!limiter.allow(`sync:${clientKey(req)}`)) throw new ApiError('RATE_LIMITED', '请求过于频繁，请稍后再试');
+        const expected = headerValue(req, 'x-expected-updated-at');
         const text = await readText(req, MAX_SYNC_BYTES);
         const parsed = parseSnapshot(text);
+        // 乐观并发：客户端带上读取时的版本时，云端版本变了就拒绝覆盖，
+        // 避免另一台设备刚写入的新快照被旧数据顶掉。不带版本视为强制覆盖（兼容旧客户端）。
+        if (expected) {
+          const current = await withSyncErrors(() => syncStore.read());
+          if ((current?.updatedAt ?? '') !== expected) {
+            throw new ApiError('SYNC_CONFLICT', `云端快照已被其他设备更新（${current?.updatedAt ?? '空'}），请先读取云端再决定是否覆盖`);
+          }
+        }
         const written = await withSyncErrors(() => syncStore.write(JSON.stringify(parsed)));
         send(res, 200, { ok: true, bytes: written.bytes, updatedAt: written.updatedAt, driver: syncStore.driver() });
         return;
@@ -135,8 +145,10 @@ export function createApiServer(config: ApiConfig, deps: ApiDeps) {
       if (!limiter.allow(clientKey(req))) throw new ApiError('RATE_LIMITED', '请求过于频繁，请稍后再试');
 
       const idempotencyKey = headerValue(req, 'idempotency-key');
-      if (idempotencyKey) {
-        const hit = idempotent.get(idempotencyKey);
+      // 幂等缓存按「接口 + key」隔离：同一个 key 不该跨接口拿到别的接口的结果。
+      const cacheKey = idempotencyKey ? `${path}\u0000${idempotencyKey}` : '';
+      if (cacheKey) {
+        const hit = idempotent.get(cacheKey);
         if (hit && hit.expires > Date.now()) {
           cached = true;
           tokensIn = hit.result.usage.inputTokens;
@@ -167,7 +179,7 @@ export function createApiServer(config: ApiConfig, deps: ApiDeps) {
       ledger.record(result.usage.inputTokens, result.usage.outputTokens);
       tokensIn = result.usage.inputTokens;
       tokensOut = result.usage.outputTokens;
-      if (idempotencyKey) idempotent.set(idempotencyKey, { expires: Date.now() + IDEMPOTENCY_TTL_MS, result });
+      if (cacheKey) storeResult(idempotent, cacheKey, result);
       send(res, 200, envelope(result, false, config.provider));
     } catch (reason) {
       const error = timedOut
@@ -200,6 +212,25 @@ export function createApiServer(config: ApiConfig, deps: ApiDeps) {
   return server;
 }
 
+
+const MAX_IDEMPOTENT_ENTRIES = 200;
+
+/** 写入幂等缓存；条目过多时先清过期项，避免长驻进程的内存持续增长。 */
+function storeResult(
+  cache: Map<string, { expires: number; result: RouteResult }>,
+  key: string,
+  result: RouteResult
+): void {
+  const now = Date.now();
+  if (cache.size >= MAX_IDEMPOTENT_ENTRIES) {
+    for (const [entryKey, entry] of cache) {
+      if (entry.expires <= now) cache.delete(entryKey);
+    }
+    // 仍然占满说明是大量不同键：本地单人使用，宁可丢掉缓存也不要无限增长
+    if (cache.size >= MAX_IDEMPOTENT_ENTRIES) cache.clear();
+  }
+  cache.set(key, { expires: now + IDEMPOTENCY_TTL_MS, result });
+}
 function envelope(result: RouteResult, cached: boolean, provider: string) {
   return { data: result.data, usage: result.usage, meta: { provider, cached } };
 }

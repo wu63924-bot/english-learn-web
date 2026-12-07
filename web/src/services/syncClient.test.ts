@@ -42,4 +42,17 @@ describe('sync client', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'SYNC_DISABLED' } }), { status: 501 })));
     await expect(downloadSnapshot('sync-secret')).rejects.toThrow('未启用设备同步');
   });
+
+  it('sends the expected cloud version when one is provided', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, bytes: 3, updatedAt: 'v3' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await uploadSnapshot('{}', 'sync-secret', { expectedUpdatedAt: 'v2' });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Record<string, string>)['X-Expected-Updated-At']).toBe('v2');
+  });
+
+  it('reports a conflict instead of silently overwriting', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'SYNC_CONFLICT' } }), { status: 409 })));
+    await expect(uploadSnapshot('{}', 'sync-secret', { expectedUpdatedAt: 'v1' })).rejects.toMatchObject({ code: 'SYNC_CONFLICT' });
+  });
 });

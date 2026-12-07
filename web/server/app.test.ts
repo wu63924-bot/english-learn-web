@@ -141,6 +141,37 @@ describe('device sync', () => {
       await app.close();
     }
   });
+
+  it('refuses to overwrite a newer snapshot when a version is supplied', async () => {
+    let version = 1;
+    const store: SyncStore = {
+      driver: () => 'file',
+      async read() {
+        return { text: JSON.stringify(snapshot), updatedAt: `v${version}` };
+      },
+      async write(value) {
+        version += 1;
+        return { bytes: Buffer.byteLength(value), updatedAt: `v${version}` };
+      }
+    };
+    const app = await start({ syncToken: 'sync-secret' }, new MockProvider({ mockLatencyMs: 0 }), { syncStore: store });
+    try {
+      const first = await post(app.url, '/api/sync', snapshot, { 'X-Sync-Token': 'sync-secret' });
+      expect(first.status).toBe(200);
+      // 带的是当前版本：允许写入
+      const fresh = await post(app.url, '/api/sync', snapshot, { 'X-Sync-Token': 'sync-secret', 'X-Expected-Updated-At': 'v2' });
+      expect(fresh.status).toBe(200);
+      // 云端已被别的设备推进到 v3：旧版本上传必须拒绝，避免覆盖新数据
+      const stale = await post(app.url, '/api/sync', snapshot, { 'X-Sync-Token': 'sync-secret', 'X-Expected-Updated-At': 'v2' });
+      expect(stale.status).toBe(409);
+      expect((await stale.json() as { error: { code: string } }).error.code).toBe('SYNC_CONFLICT');
+      // 不带版本视为用户确认覆盖（兼容旧客户端）
+      const force = await post(app.url, '/api/sync', snapshot, { 'X-Sync-Token': 'sync-secret' });
+      expect(force.status).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 describe('AI proxy', () => {
@@ -297,6 +328,22 @@ describe('AI proxy', () => {
       expect(firstPayload.meta.cached).toBe(false);
       expect(secondPayload.meta.cached).toBe(true);
       expect(secondPayload.data).toEqual(firstPayload.data);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('does not reuse an idempotency key across endpoints', async () => {
+    const app = await start();
+    try {
+      const grade = await post(app.url, '/api/grade', { prompt: 'p', reference: 'r', answer: 'a' }, { 'Idempotency-Key': 'shared-key' });
+      const tutor = await post(app.url, '/api/tutor', { question: 'hi' }, { 'Idempotency-Key': 'shared-key' });
+      const gradePayload = await grade.json() as { data: { status?: string } };
+      const tutorPayload = await tutor.json() as { data: { answer?: string }; meta: { cached: boolean } };
+      expect(gradePayload.data.status).toBeTruthy();
+      // 同一个 key 落到另一个接口时不能复用批改结果
+      expect(tutorPayload.data.answer).toBeTruthy();
+      expect(tutorPayload.meta.cached).toBe(false);
     } finally {
       await app.close();
     }

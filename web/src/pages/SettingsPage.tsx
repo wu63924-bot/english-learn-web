@@ -28,7 +28,7 @@ import { listWeakLabels } from '../repositories/knowledgeRepository';
 import { courseVocabularyPlan } from '../repositories/wordReviewRepository';
 import { failedGradeCount, listPendingGrades, pendingGradeCount, processPendingGrades } from '../services/aiQueue';
 import { getAiAccessToken, getSyncToken, setAiAccessToken, setSyncToken } from '../repositories/settingsRepository';
-import { downloadSnapshot, uploadSnapshot } from '../services/syncClient';
+import { downloadSnapshot, SyncError, uploadSnapshot } from '../services/syncClient';
 import { resetAllData } from '../services/resetService';
 import {
   applyHistoryImport,
@@ -90,6 +90,7 @@ export function SettingsPage() {
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncStatus, setSyncStatus] = useState('');
   const [syncError, setSyncError] = useState('');
+  const [syncForce, setSyncForce] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -135,12 +136,15 @@ export function SettingsPage() {
 
   async function handleSaveSyncToken() {
     await setSyncToken(syncToken);
+    // 换过口令就不再沿用上一轮的「确认覆盖」状态
+    setSyncForce(false);
     setSyncStatus(syncToken.trim() ? '同步口令已保存在本机。' : '已清除同步口令。');
   }
 
   async function handleUploadSnapshot() {
     if (syncBusy) return;
-    if (!syncToken.trim()) {
+    const token = syncToken.trim();
+    if (!token) {
       setSyncError('先填写并保存同步口令。');
       return;
     }
@@ -148,10 +152,27 @@ export function SettingsPage() {
     setSyncError('');
     setSyncStatus('');
     try {
+      // 乐观并发：先读云端版本再上传，避免把另一台设备刚写入的快照覆盖掉。
+      // 只有「云端还没有快照」才算空仓直写；读取失败要中止，不能悄悄降级成强制覆盖。
+      let expected: string | null = null;
+      if (!syncForce) {
+        try {
+          expected = (await downloadSnapshot(token)).updatedAt;
+        } catch (reason) {
+          const empty = reason instanceof SyncError && (reason.code === 'SYNC_EMPTY' || reason.status === 404);
+          if (!empty) throw reason;
+        }
+      }
       const backup = await createBackup();
-      const result = await uploadSnapshot(JSON.stringify(backup), syncToken.trim());
+      const result = await uploadSnapshot(JSON.stringify(backup), token, { expectedUpdatedAt: expected });
+      setSyncForce(false);
       setSyncStatus(`已上传本机快照（${Math.round(result.bytes / 1024)} KB）。另一台设备可以在这里恢复。`);
     } catch (reason) {
+      if (reason instanceof SyncError && reason.code === 'SYNC_CONFLICT') {
+        setSyncForce(true);
+        setSyncError('云端快照已被其他设备更新。先用「从云端恢复」核对；确认要用本机覆盖时，再点一次「上传本机」。');
+        return;
+      }
       setSyncError(reason instanceof Error ? reason.message : '上传失败');
     } finally {
       setSyncBusy(false);
@@ -165,6 +186,8 @@ export function SettingsPage() {
       return;
     }
     setSyncBusy(true);
+    // 恢复会改写本机数据，之前挂着的「确认覆盖」状态作废
+    setSyncForce(false);
     setSyncError('');
     setSyncStatus('');
     try {

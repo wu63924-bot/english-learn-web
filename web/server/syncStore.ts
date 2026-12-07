@@ -27,7 +27,9 @@ export function createFileSyncStore(path: string): SyncStore {
     async write(text) {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, text, 'utf8');
-      return { bytes: Buffer.byteLength(text), updatedAt: new Date().toISOString() };
+      // 与 read() 用同一个时间源，保证客户端拿到的 expected 版本能对得上
+      const info = await stat(path);
+      return { bytes: Buffer.byteLength(text), updatedAt: info.mtime.toISOString() };
     }
   };
 }
@@ -83,7 +85,8 @@ export function createOssSyncStore(config: OssConfig): SyncStore {
         body: text
       });
       if (!response.ok) throw new Error(`OSS 写入失败（${response.status}）`);
-      return { bytes: Buffer.byteLength(text), updatedAt: new Date().toISOString() };
+      // 与 read() 用同一个时间源（last-modified），避免写入返回值与后续读取不一致
+      return { bytes: Buffer.byteLength(text), updatedAt: response.headers.get('last-modified') ?? new Date().toISOString() };
     }
   };
 }
