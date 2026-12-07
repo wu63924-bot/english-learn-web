@@ -1,4 +1,4 @@
-import type { BackupFile, BackupData } from '../types/domain';
+import type { AppSettings, BackupFile, BackupData } from '../types/domain';
 import { db } from '../db/db';
 import { migrateWordReviews } from './wordReviewMigration';
 
@@ -6,32 +6,40 @@ export const BACKUP_APP = 'EnglishLearn';
 export const BACKUP_VERSION = 5;
 const SUPPORTED_VERSIONS = [1, 2, 3, 4, 5];
 
+/**
+ * 导出全部表。
+ * 在同一只读事务里读取，避免导出过程中被并发写入撕成不一致的快照；
+ * 口令类字段（AI 访问口令、同步口令）在导出前剔除。
+ */
 export async function createBackup(): Promise<BackupFile> {
-  const [courses, courseModules, answers, grades, knowledge, reviews, mistakes, studyDays, aiUsage, historyDays, pendingAi, wordReviews, settings] = await Promise.all([
-    db.courses.toArray(),
-    db.courseModules.toArray(),
-    db.answers.toArray(),
-    db.grades.toArray(),
-    db.knowledge.toArray(),
-    db.reviews.toArray(),
-    db.mistakes.toArray(),
-    db.studyDays.toArray(),
-    db.aiUsage.toArray(),
-    db.historyDays.toArray(),
-    db.pendingAi.toArray(),
-    db.wordReviews.toArray(),
-    db.settings.toArray().then(items => items.map(setting => {
-      const clone = { ...setting };
-      delete clone.aiAccessToken;
-      delete clone.syncToken;
-      return clone;
-    }))
-  ]);
+  const data = await db.transaction('r', db.tables, async (): Promise<BackupData> => {
+    const [courses, courseModules, answers, grades, knowledge, reviews, mistakes, studyDays, aiUsage, historyDays, pendingAi, wordReviews, settings] = await Promise.all([
+      db.courses.toArray(),
+      db.courseModules.toArray(),
+      db.answers.toArray(),
+      db.grades.toArray(),
+      db.knowledge.toArray(),
+      db.reviews.toArray(),
+      db.mistakes.toArray(),
+      db.studyDays.toArray(),
+      db.aiUsage.toArray(),
+      db.historyDays.toArray(),
+      db.pendingAi.toArray(),
+      db.wordReviews.toArray(),
+      db.settings.toArray().then(items => items.map(setting => {
+        const clone = { ...setting };
+        delete clone.aiAccessToken;
+        delete clone.syncToken;
+        return clone;
+      }))
+    ]);
+    return { courses, courseModules, answers, grades, knowledge, reviews, mistakes, studyDays, aiUsage, historyDays, pendingAi, wordReviews, settings };
+  });
   return {
     app: BACKUP_APP,
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
-    data: { courses, courseModules, answers, grades, knowledge, reviews, mistakes, studyDays, aiUsage, historyDays, pendingAi, wordReviews, settings }
+    data
   };
 }
 
@@ -78,6 +86,19 @@ export function parseBackup(text: string): BackupFile {
     throw new Error('备份内容不完整或字段格式不正确');
   }
 
+  // 进行中的单词会话只是当日的调度状态：旧版本导出的会话可能缺字段，
+  // 这里直接丢弃无效会话，而不是让整份备份无法恢复。
+  const safeSettings = settings.map(row => {
+    const clone = { ...row };
+    if (clone.wordSession !== undefined && !isWordSession(clone.wordSession)) delete clone.wordSession;
+    if (clone.wordSessions !== undefined) {
+      const kept = Object.entries(clone.wordSessions).filter(([, session]) => isWordSession(session));
+      if (kept.length) clone.wordSessions = Object.fromEntries(kept) as NonNullable<AppSettings['wordSessions']>;
+      else delete clone.wordSessions;
+    }
+    return clone;
+  });
+
   const courseIds = new Set(courses.map(item => item.id));
   if (!unique(courses, item => item.id) || !unique(courseModules, item => item.id) || !unique(answers, item => item.id)
     || !unique(grades, item => item.id) || !unique(knowledge, item => item.id) || !unique(reviews, item => item.id)
@@ -86,11 +107,16 @@ export function parseBackup(text: string): BackupFile {
     throw new Error('备份中存在重复的数据标识');
   }
 
+  const moduleIds = new Set(courseModules.map(item => item.id));
+  const knowledgeIds = new Set(knowledge.map(point => point.id));
   if (courseModules.some(item => !courseIds.has(item.courseId))
-    || answers.some(item => !courseIds.has(item.courseId))
-    || mistakes.some(item => !courseIds.has(item.courseId))
+    || answers.some(item => !courseIds.has(item.courseId) || !moduleIds.has(item.moduleId))
+    || mistakes.some(item => !courseIds.has(item.courseId) || !moduleIds.has(item.moduleId))
+    || pendingAi.some(item => !courseIds.has(item.courseId) || !moduleIds.has(item.moduleId))
     || grades.some(grade => !answers.some(answer => answer.id === grade.answerId))
-    || reviews.some(review => !knowledge.some(point => point.id === review.knowledgeId))) {
+    || grades.some(grade => !grade.knowledgeIds.every(id => knowledgeIds.has(id)))
+    || reviews.some(review => !knowledgeIds.has(review.knowledgeId))
+    || courseModules.some(item => !contentKnowledgeIds(item.content).every(id => knowledgeIds.has(id)))) {
     throw new Error('备份中的数据引用不完整');
   }
 
@@ -98,7 +124,7 @@ export function parseBackup(text: string): BackupFile {
     app: BACKUP_APP,
     version: BACKUP_VERSION,
     exportedAt: typeof value.exportedAt === 'string' ? value.exportedAt : '',
-    data: { courses, courseModules, answers, grades, knowledge, reviews, mistakes, studyDays, aiUsage, historyDays, pendingAi, wordReviews, settings }
+    data: { courses, courseModules, answers, grades, knowledge, reviews, mistakes, studyDays, aiUsage, historyDays, pendingAi, wordReviews, settings: safeSettings }
   };
 }
 
@@ -125,8 +151,9 @@ export async function restoreBackup(backup: BackupFile): Promise<void> {
       delete clone.wordReviewsMigratedAt;
       return clone;
     }));
+    // 迁移也在同一事务里执行：迁移失败时整包回滚，不会留下「数据已替换、迁移未完成」的中间状态。
+    await migrateWordReviews();
   });
-  await migrateWordReviews();
 }
 
 export function backupCounts(backup: BackupFile): { courses: number; answers: number; mistakes: number; studyDays: number; historyDays: number } {
@@ -288,7 +315,78 @@ function isAiUsage(value: unknown): value is BackupData['aiUsage'][number] {
     && oneOf(value.status, AI_STATUSES) && isNumber(value.createdAt);
 }
 
+/** 模块内容里引用的知识点 id（复习模块的 knowledgeIds + 各题的 knowledgeIds）。 */
+function contentKnowledgeIds(content: unknown): string[] {
+  if (!isRecord(content)) return [];
+  const ids: string[] = [];
+  if (isStringArray(content.knowledgeIds)) ids.push(...content.knowledgeIds);
+  if (Array.isArray(content.questions)) {
+    for (const question of content.questions) {
+      if (isRecord(question) && isStringArray(question.knowledgeIds)) ids.push(...question.knowledgeIds);
+    }
+  }
+  return ids;
+}
+
+/**
+ * 设置行里的嵌套字段按「存在才校验」处理。
+ * settings 跨 v1–v5 持续演化，穷举校验会拒绝合法的旧备份，也会同时打断设备同步恢复。
+ */
+function isModulePositions(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return Object.values(value).every(entry => isRecord(entry)
+    && (entry.wordId === undefined || isString(entry.wordId))
+    && (entry.questionId === undefined || isString(entry.questionId)));
+}
+
+function isSessionEntry(value: unknown): boolean {
+  return isRecord(value) && isNumber(value.correctStreak) && isNumber(value.wrongCount)
+    && typeof value.fuzzyUsed === 'boolean'
+    && (value.passed === undefined || typeof value.passed === 'boolean');
+}
+
+function isSessionUndo(value: unknown): boolean {
+  return isRecord(value) && isString(value.wordId) && isString(value.status)
+    && isStringArray(value.queue) && isNumber(value.mastered) && isNumber(value.at)
+    && (value.entry === undefined || isSessionEntry(value.entry))
+    && (value.term === undefined || isString(value.term))
+    && (value.review === null || (isRecord(value.review) && isString(value.review.id)));
+}
+
+function isWordSession(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (!isString(value.scope) || !isString(value.dateKey)) return false;
+  if (!isStringArray(value.queue) || !isNumber(value.mastered) || !isNumber(value.total) || !isNumber(value.startedAt)) return false;
+  if (!isRecord(value.entries) || !Object.values(value.entries).every(isSessionEntry)) return false;
+  return value.undo === undefined || (Array.isArray(value.undo) && value.undo.every(isSessionUndo));
+}
+
+function isDrillPlan(value: unknown): boolean {
+  return isRecord(value) && isString(value.dateKey)
+    && isStringArray(value.mistakeIds) && isStringArray(value.answeredIds);
+}
+
+function isPlanUnit(value: unknown): boolean {
+  return isRecord(value) && isNumber(value.number) && isString(value.topic) && isString(value.grammar)
+    && isString(value.vocabulary) && isString(value.goal)
+    && oneOf(value.status, ['pending', 'generated', 'skipped', 'done'])
+    && (value.level === undefined || isString(value.level))
+    && (value.courseId === undefined || isString(value.courseId));
+}
+
+function isLearningPlan(value: unknown): boolean {
+  return isRecord(value) && isString(value.startLevel) && isString(value.targetLevel)
+    && Array.isArray(value.units) && value.units.every(isPlanUnit)
+    && isNumber(value.updatedAt)
+    && (value.currentNumber === undefined || isNumber(value.currentNumber));
+}
+
 function isSettings(value: unknown): value is BackupData['settings'][number] {
   return isRecord(value) && value.id === 'app' && isString(value.appVersion) && isNumber(value.updatedAt)
-    && (value.historyImportedAt === undefined || isNumber(value.historyImportedAt));
+    && (value.historyImportedAt === undefined || isNumber(value.historyImportedAt))
+    && (value.currentCourseId === undefined || isString(value.currentCourseId))
+    && (value.autoSpeakWord === undefined || typeof value.autoSpeakWord === 'boolean')
+    && (value.modulePositions === undefined || isModulePositions(value.modulePositions))
+    && (value.drillPlan === undefined || isDrillPlan(value.drillPlan))
+    && (value.learningPlan === undefined || isLearningPlan(value.learningPlan));
 }
