@@ -160,3 +160,13 @@ settings       id='app', aiBudget, appVersion, historyImportedAt, aiAccessToken,
 - **质量评估集**：`src/data/qualityFixtures.ts`（单词质量样本、三类题型批改样本与替代表达、合格/不合格课程样本），断言分三层：结构（`normalizeCourse` / `normalizeGrade`）、内容正确性（音标、词性、例句、题型配比、大纲匹配）、教学适切性（四档 rubric 齐全、替代表达、阶段复习提示）。真实模型的教学效果仍需人工看样本，不用测试冒充。
 - **幂等键**：课程生成键并入 `focus` / `level` 哈希，避免自适应难度或复习课变化后命中旧缓存；批改键并入 `variant`。离线队列主键仍是 `courseId:moduleId:questionId`，与幂等键无关。
 - **兼容性**：不改 DB schema（v5）、不改备份版本（5）。新增字段全部可选（`PendingAiGrade.variant/focus`、`PlanRequest.syllabus`、`GenerateCourseRequest.reviewTerms/excludeTerms`），旧备份、旧课程、旧队列照旧可用；旧课程无 variant 时按题干推导批改类型。
+
+## 12. 服务端加固与同步一致性（2026-12-07，第三批）
+
+- **幂等缓存隔离**：缓存键从「客户端 key」改为「接口 + key」（`path\u0000key`），同一 key 落到不同接口不会拿到别接口的结果；同接口同 key 的合法重试仍命中缓存。条目上限 200 条，写入前先清过期项，仍占满才整体清空（单人使用下宁可少一次缓存，也不让长驻进程内存无限增长）。
+- **同步写入的乐观并发**：`POST /api/sync` 支持请求头 `X-Expected-Updated-At`。带上它时，服务端比较云端当前版本，不一致返回 409 `SYNC_CONFLICT`；不带视为「用户确认覆盖」，兼容旧客户端。客户端「上传本机」先 `GET` 取版本再上传，只有「云端还没有快照」（404 / `SYNC_EMPTY`）才当空仓直写，**读取失败一律中止**，不会静默降级成覆盖。
+- **冲突后的处理**：设置页提示「云端快照已被其他设备更新」，引导先「从云端恢复」核对；用户确认要继续覆盖时再点一次上传（前端 `syncForce` 状态放行）。切换同步口令或执行云端恢复都会清掉该状态，避免残留导致误覆盖。
+- **同步限流**：`/api/sync` 与 AI 接口共用同一限流器（键前缀 `sync:`），防止拿到口令后的大量上传。
+- **存储层时间源统一**：`SyncStore.write()` 返回的 `updatedAt` 与 `read()` 使用同一来源（文件 `mtime` / OSS `last-modified`），避免写入返回值与后续读取不一致。
+- **已知限制**：`read` 与 `write` 之间仍有极小 TOCTOU 窗口，两台设备同时上传时后写仍可能胜出；单人单设备场景接受，多设备同时写入时应先各自恢复核对。
+- **兼容性**：不改 DB schema（v5）与备份版本（5）；同步快照结构未变，旧备份仍可上传与恢复。
