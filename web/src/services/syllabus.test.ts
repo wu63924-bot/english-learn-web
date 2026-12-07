@@ -85,4 +85,13 @@ describe('grammar syllabus', () => {
     expect(legacy.topic).toContain('现在完成时');
     expect(legacy.grammar).toBe(matchSyllabusPoint(legacy.topic)?.label);
   });
+
+  it('matches every built-in preset to a syllabus point', () => {
+    // 手写预设的主题必须能落回大纲，否则会退化成按课号取点、与主题不匹配
+    for (const number of [21, 22, 23, 24, 25, 26, 27, 28, 29, 30]) {
+      const preset = coursePreset(number);
+      expect(matchSyllabusPoint(preset.topic), preset.topic).toBeDefined();
+      expect(preset.grammar).toBe(matchSyllabusPoint(preset.topic)?.label);
+    }
+  });
 });
