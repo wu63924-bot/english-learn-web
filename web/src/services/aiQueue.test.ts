@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../db/db';
 import { initializeDatabase } from '../db/seed';
 import type { KnowledgePoint } from '../types/domain';
-import { failedGradeCount, gradeOrQueue, listPendingGrades, pendingGradeCount, processPendingGrades } from './aiQueue';
+import { failedGradeCount, gradeOrQueue, listPendingGrades, pendingGradeCount, processPendingGrades, requeueFailedGrades } from './aiQueue';
 
 const input = {
   courseId: 'ai-9',
@@ -147,6 +147,41 @@ describe('offline AI grading queue', () => {
     expect(await processPendingGrades()).toBe(0);
     expect(await db.answers.count()).toBe(0);
     expect(await db.grades.count()).toBe(0);
+    expect(await pendingGradeCount()).toBe(0);
+  });
+
+  it('clears a stale queued request when the online grade succeeds', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    await gradeOrQueue(input);
+    expect(await pendingGradeCount()).toBe(1);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelope('correct')));
+    const result = await gradeOrQueue(input);
+    expect(result.queued).toBe(false);
+    // 旧请求被清掉，稍后重试不会把早期结果盖到这次批改上。
+    expect(await pendingGradeCount()).toBe(0);
+    expect(await failedGradeCount()).toBe(0);
+  });
+
+  it('does not commit a partial grade when the knowledge update fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    await gradeOrQueue(input);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(envelope('correct')));
+    const spy = vi.spyOn(db.knowledge, 'put').mockRejectedValueOnce(new Error('boom'));
+    expect(await processPendingGrades()).toBe(0);
+    spy.mockRestore();
+
+    // 批改结果与知识点推进整体回滚，只把队列项标记失败。
+    expect(await db.grades.count()).toBe(0);
+    expect(await db.answers.count()).toBe(0);
+    expect((await listPendingGrades())[0]?.status).toBe('failed');
+    expect((await db.knowledge.get('ai-9-k1'))?.correctStreak).toBe(0);
+
+    // 重试成功一次，知识点只推进一次。
+    await requeueFailedGrades();
+    expect(await processPendingGrades()).toBe(1);
+    expect((await db.knowledge.get('ai-9-k1'))?.correctStreak).toBe(1);
     expect(await pendingGradeCount()).toBe(0);
   });
 });

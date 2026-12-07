@@ -24,6 +24,8 @@ export interface QueueGradeResult {
 export async function gradeOrQueue(input: QueueGradeInput): Promise<QueueGradeResult> {
   try {
     const grade = await gradeAnswer(input);
+    // 在线批改成功后清掉同一题残留的离线请求，避免稍后重试把旧结果覆盖到新批改上。
+    await db.pendingAi.delete(`${input.courseId}:${input.moduleId}:${input.questionId}`);
     return { queued: false, grade };
   } catch (reason) {
     if (reason instanceof AiError && (reason.code === 'NETWORK' || reason.code === 'TIMEOUT')) {
@@ -85,26 +87,38 @@ async function runPendingGrades(retryFailed: boolean): Promise<number> {
         await db.pendingAi.delete(item.id);
         continue;
       }
-      const saved = await saveAiGrade({
-        courseId: item.courseId,
-        moduleId: item.moduleId,
-        question: { kind: 'translate', id: item.questionId, prompt: item.prompt, reference: item.reference, keyPoints: item.keyPoints },
-        value: item.answer,
-        status: grade.status,
-        feedback: grade.feedback
-      });
-      if (!saved) {
-        // The course or module was deleted while the response was in flight.
+      // 批改结果、知识点推进与队列清理在同一事务里提交：
+      // 任一步失败整体回滚并标记失败，重试不会重复应用同一次批改。
+      const applied = await db.transaction(
+        'rw',
+        [db.answers, db.grades, db.mistakes, db.courses, db.courseModules, db.knowledge, db.pendingAi],
+        async () => {
+          const stillLatest = await db.answers.get(answerId);
+          if (stillLatest && stillLatest.value !== item.answer) return 'stale' as const;
+          const saved = await saveAiGrade({
+            courseId: item.courseId,
+            moduleId: item.moduleId,
+            question: { kind: 'translate', id: item.questionId, prompt: item.prompt, reference: item.reference, keyPoints: item.keyPoints },
+            value: item.answer,
+            status: grade.status,
+            feedback: grade.feedback
+          });
+          // The course or module was deleted while the response was in flight.
+          if (!saved) return 'deleted' as const;
+          if (grade.status === 'correct' || grade.status === 'partial') {
+            await recordKnowledgeAttempt(
+              { kind: 'translate', id: item.questionId, prompt: item.prompt, reference: item.reference, knowledgeIds: item.knowledgeIds },
+              grade.status === 'correct' ? 'correct' : 'wrong'
+            );
+          }
+          await db.pendingAi.delete(item.id);
+          return 'applied' as const;
+        }
+      );
+      if (applied !== 'applied') {
         await db.pendingAi.delete(item.id);
         continue;
       }
-      if (grade.status === 'correct' || grade.status === 'partial') {
-        await recordKnowledgeAttempt(
-          { kind: 'translate', id: item.questionId, prompt: item.prompt, reference: item.reference, knowledgeIds: item.knowledgeIds },
-          grade.status === 'correct' ? 'correct' : 'wrong'
-        );
-      }
-      await db.pendingAi.delete(item.id);
       done += 1;
     } catch (reason) {
       if (reason instanceof AiError && (reason.code === 'NETWORK' || reason.code === 'TIMEOUT')) {
