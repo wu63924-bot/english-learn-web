@@ -208,6 +208,8 @@
 - 2026-12-07 第三批独立审查（reviewer）：无阻塞项；3 项应修（云端版本读取失败会静默降级、`syncForce` 状态残留、写入返回值与读取时间源不一致）已全部修复并重跑验证。
 - 2026-12-07 交付收尾：真实 DeepSeek 教学评估（5 次调用 / 7915 tokens，预算 ≤25k）——生成 1 节课（20 词、音标 `/…/` 齐全、释义带词性前缀、例句含目标词或屈折形式、知识点 5 个、复习词入课、已掌握词剔除），4 条批改分别得到 correct / partial / incorrect / uncertain，判定与 rubric 一致。
 - 2026-12-07 交付收尾：同步 409 与二次确认在浏览器端到端通过（19 项）——真实并发触发 409 时云端不被覆盖；提示先「从云端恢复」核对；取消恢复会清空确认状态；第二次点击才强制覆盖且不带版本头；旧客户端无版本头仍可写入。
+- 2026-12-07 待复习列表折叠：默认只显示前 5 条，列表下方「展开全部 N 条 / 收起」可切换，折叠时提示「还有 N 条」；`aria-expanded` 同步，折叠态下每条「复习」仍可用（`src/pages/ReviewPage.tsx`、`src/styles.css` 的 `.review-toggle`）。
+
 ## 未验证
 - 第一批事务修复只在 Chrome（Playwright，生产构建）验证；iOS Safari 与多标签页真实并发写入未验证。
 - Dexie 嵌套事务（外层事务内再开子事务）在 fake-indexeddb 与 Chrome 均通过，但未在 Safari/Firefox 上验证。
@@ -361,3 +363,4 @@
 | 2026-12-07 | 交付收尾：真实 AI 教学评估 | 真实 DeepSeek（`AI_PROVIDER=openai`，模型 `deepseek-flash`）调用 `/api/course/generate` 1 次、`/api/grade` 4 次 | 5 次调用合计 7915 tokens（预算 ≤5 次 / ≤25k）：课程 1585 输入 / 4638 输出、约 14.2 秒，4 次批改合计 1499 输入 / 193 输出；课程 20 词、音标全为 `/…/`、释义均带词性前缀、例句含目标词或其屈折形式、知识点 5 个、复习词 improve/available 入课、已掌握词 important/people 被剔除；批改四档依次命中 correct（完全正确）/ partial（时态错，可指认）/ incorrect（语义不符）/ uncertain（仅关键词罗列），讲解均给出具体修改建议 |
 | 2026-12-07 | 交付收尾：同步 409 与二次确认端到端 | 生产构建 + `vite preview` + 本地 API（文件同步存储）；Playwright/Chrome 390×844，真实并发：拦截 A 的上传 → 另一标签页写入 → 放行 | 19 项全通过：409 不覆盖云端、提示「先用『从云端恢复』核对」、取消恢复清空确认状态、二次点击才强制覆盖（不带 `X-Expected-Updated-At`）、不带版本头的旧客户端仍可写入、页面无 JS 错误 |
 | 2026-12-07 | 交付收尾：密钥与模型核对 | `GET https://api.deepseek.com/models` | 200；可用模型 `deepseek-flash`、`deepseek-v4-pro`，与 `.env` 的 `AI_MODEL` 一致 |
+| 2026-12-07 | 待复习列表折叠 | 生产构建 + `vite preview` + mock 代理，Playwright/Chrome 390×844；注入 8 条到期知识点 | 15 项通过：默认只列 5 条、按钮「展开全部 8 条」、折叠提示「还有 3 条」、`aria-expanded` 正确；展开后 8 条且按钮变「收起」、不再提示剩余；再点收起回 5 条；折叠态下「复习」仍能进入答题卡片；390px 无横向溢出、无 JS 错误 |

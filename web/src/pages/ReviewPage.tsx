@@ -25,6 +25,9 @@ const STATUS_LABELS: Record<KnowledgePoint['status'], string> = {
 /** 一轮最多带多少个没学过的词，避免一次排几百张卡。 */
 const NEW_WORDS_PER_SESSION = 20;
 
+/** 待复习列表默认只显示前几条，剩下的按需展开，避免长名单把页面撑满。 */
+const VISIBLE_REVIEW_ITEMS = 5;
+
 interface Result {
   correct: boolean;
   explanation: string;
@@ -51,6 +54,7 @@ export function ReviewPage() {
   const [result, setResult] = useState<Result | null>(null);
   const [doneIds, setDoneIds] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
+  const [listExpanded, setListExpanded] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -195,6 +199,9 @@ export function ReviewPage() {
 
   const remaining = items.filter(point => !doneIds.has(point.id));
 
+  const listShown = listExpanded ? remaining : remaining.slice(0, VISIBLE_REVIEW_ITEMS);
+  const listHidden = remaining.length - listShown.length;
+
   return (
     <>
       <PageHeader eyebrow="复习" title="今天复习" subtitle="先处理容易忘的内容，再继续新课程" />
@@ -266,19 +273,34 @@ export function ReviewPage() {
           {remaining.length === 0 ? (
             <p className="muted">今天没有到期复习。学习新课程或复习后，这里会自动排期。</p>
           ) : (
-            <ul className="review-list">
-              {remaining.map(point => (
-                <li key={point.id} className="review-item">
-                  <div className="review-main">
-                    <span className="review-label">{point.label}</span>
-                    <span className="review-reason">{reviewReasonText(point)}</span>
-                  </div>
-                  <button type="button" className="ghost-button" onClick={() => { void start(point); }}>
-                    复习
+            <>
+              <ul className="review-list">
+                {listShown.map(point => (
+                  <li key={point.id} className="review-item">
+                    <div className="review-main">
+                      <span className="review-label">{point.label}</span>
+                      <span className="review-reason">{reviewReasonText(point)}</span>
+                    </div>
+                    <button type="button" className="ghost-button" onClick={() => { void start(point); }}>
+                      复习
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {remaining.length > VISIBLE_REVIEW_ITEMS && (
+                <div className="review-toggle">
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    aria-expanded={listExpanded}
+                    onClick={() => setListExpanded(value => !value)}
+                  >
+                    {listExpanded ? '收起' : `展开全部 ${remaining.length} 条`}
                   </button>
-                </li>
-              ))}
-            </ul>
+                  {!listExpanded && <span className="muted">还有 {listHidden} 条</span>}
+                </div>
+              )}
+            </>
           )}
         </Card>
       )}
